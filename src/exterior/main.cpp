@@ -25,7 +25,7 @@
 
 namespace {
 
-enum class Ui : uint8_t { Linking, CardWait, PinEntry, Verifying, Result, Lockout };
+enum class Ui : uint8_t { Linking, CardWait, PinEntry, Verifying, Result, Lockout, PayIdle, PayWait, PayQr, PayDoor };
 enum class Phase : uint8_t { None, Card, Pin };
 enum class Tone : uint8_t { Ok, Fail, Info };
 
@@ -55,6 +55,16 @@ char gPin[proto::PIN_MAX];
 uint8_t gPinLen = 0;
 bool gKeyPressed = false;   // any key since the card was read (card + * lock rule)
 bool gPinTooShort = false;
+
+// ---- pay mode ----
+uint32_t gPayAmount = 0;       // NGN, from the interior
+char gPayUrl[proto::PAY_URL_MAX + 2] = "";
+uint32_t gPayUntil = 0;        // QR valid until (millis)
+uint32_t gPayStartMs = 0;
+bool gPaidSawMove = false;     // the bolt left LOCKED after the payment
+uint32_t gLastPayDraw = 0;
+bool payMode() { return gStatus.flags & proto::STATUS_PAY_MODE; }
+bool gPayTest = false;   // test build "qr": keep the QR up without the interior
 uint32_t gLastKeyMs = 0;
 
 // RFID
@@ -146,7 +156,8 @@ void setPhase(Phase p) {
 
 // Serial event log for tools/flow_test.py. Never prints PIN digits or card UIDs.
 const char* uiName(Ui ui) {
-    static const char* n[] = {"Linking", "CardWait", "PinEntry", "Verifying", "Result", "Lockout"};
+    static const char* n[] = {"Linking", "CardWait", "PinEntry", "Verifying", "Result", "Lockout",
+                              "PayIdle", "PayWait",  "PayQr",    "PayDoor"};
     return n[(uint8_t)ui];
 }
 
@@ -161,6 +172,10 @@ void setUi(Ui ui, uint32_t now) {
             gCardCooldownUntil = now + CARD_COOLDOWN_MS;
             break;
         case Ui::PinEntry:
+        case Ui::PayIdle:   // pay mode: keypad only, the card reader stays off
+        case Ui::PayWait:
+        case Ui::PayQr:
+        case Ui::PayDoor:
             setPhase(Phase::Pin);
             gKeyHead = gKeyTail = 0;
             break;
@@ -171,6 +186,39 @@ void setUi(Ui ui, uint32_t now) {
 }
 
 // --------------------------------------------------------------- display ---
+
+// "NGN 1,500"
+void feeText(char* out, size_t cap) {
+    if (gPayAmount >= 1000)
+        snprintf(out, cap, "NGN %lu,%03lu", (unsigned long)(gPayAmount / 1000), (unsigned long)(gPayAmount % 1000));
+    else snprintf(out, cap, "NGN %lu", (unsigned long)gPayAmount);
+}
+
+// Big line if it fits the width, else small.
+void fitLine(int x, int w, int y, const char* s) {
+    const uint8_t sc = Oled::textWidth(s, 2) <= w ? 2 : 1;
+    gOled.text(x + (w - Oled::textWidth(s, sc)) / 2, sc == 2 ? y : y + 4, s, sc);
+}
+
+// Live screen after a payment, from the interior's lock state.
+void renderPayDoor() {
+    const char *top = "PAID, THANK YOU", *big = "OPENING";
+    const bool open = gStatus.flags & proto::STATUS_DOOR_OPEN;
+    switch (gStatus.lock) {
+        case proto::LOCK_HOLDING: top = "UNLOCKED"; big = "PUSH DOOR"; break;
+        case proto::LOCK_RELEASING:
+        case proto::LOCK_UNLOCKED:
+            top = open ? "COME IN" : "DOOR CLOSED";
+            big = open ? "WELCOME" : "LOCKING";
+            break;
+        case proto::LOCK_LOCKING: top = "THANK YOU"; big = "LOCKING"; break;
+        case proto::LOCK_LOCKED: if (gPaidSawMove) { top = "THANK YOU"; big = "LOCKED"; } break;
+        case proto::LOCK_FAULT: top = "LOCK PROBLEM"; big = "SORRY"; break;
+        default: break;
+    }
+    gOled.textCentered(0, top);
+    fitLine(0, Oled::W, 14, big);
+}
 
 void render(uint32_t now) {
     if (!gUiDirty && gUi != Ui::Lockout) return;
@@ -211,6 +259,39 @@ void render(uint32_t now) {
         case Ui::Result:
             gOled.textCentered(0, gResultLine1);
             gOled.textCentered(14, gResultLine2, 2);
+            break;
+        case Ui::PayIdle: {
+            const char* top = "PAY TO ENTER";
+            if (gStatus.alarm != proto::ALARM_NONE) top = "!! ALARM !!";
+            else if (gStatus.lock == proto::LOCK_FAULT) top = "OUT OF ORDER";
+            else if (gStatus.lock != proto::LOCK_LOCKED) top = "PLEASE WAIT";
+            gOled.textCentered(0, top);
+            feeText(line, sizeof(line));
+            if (gPayAmount) fitLine(0, Oled::W, 10, line);
+            gOled.textCentered(25, "PRESS # TO PAY");
+            break;
+        }
+        case Ui::PayWait:
+            gOled.textCentered(0, "ONE MOMENT");
+            gOled.textCentered(12, "GETTING CODE", 1);
+            gOled.textCentered(25, "* = BACK");
+            break;
+        case Ui::PayQr: {
+            if (!gOled.qr(0, 0, gPayUrl, PAY_QR_MAX_VERSION, PAY_QR_INVERTED)) {
+                gOled.textCentered(10, "CODE ERROR", 2);
+                break;
+            }
+            constexpr int X = 34, WD = Oled::W - X;
+            gOled.text(X + (WD - Oled::textWidth("SCAN TO PAY")) / 2, 0, "SCAN TO PAY");
+            feeText(line, sizeof(line));
+            fitLine(X, WD, 10, line);
+            const uint32_t left = (int32_t)(gPayUntil - now) > 0 ? (gPayUntil - now + 999) / 1000 : 0;
+            snprintf(line, sizeof(line), "%lu:%02lu  *=BACK", (unsigned long)(left / 60), (unsigned long)(left % 60));
+            gOled.text(X + (WD - Oled::textWidth(line)) / 2, 25, line);
+            break;
+        }
+        case Ui::PayDoor:
+            renderPayDoor();
             break;
         case Ui::Lockout: {
             const uint32_t left = gLockoutUntil > now ? (gLockoutUntil - now + 999) / 1000 : 0;
@@ -342,6 +423,10 @@ void updateLeds(uint32_t now) {
             break;
         case Ui::Lockout: y = blinkSlow; break;
         case Ui::CardWait: break;
+        case Ui::PayIdle: break;
+        case Ui::PayWait: y = true; break;
+        case Ui::PayQr: y = blinkSlow; break;
+        case Ui::PayDoor: g = true; break;
     }
     if (gStatus.alarm != proto::ALARM_NONE && gUi != Ui::Result) r = blinkFast;
     const bool ident = (int32_t)(gIdentifyUntil - now) > 0;
@@ -386,8 +471,9 @@ void sendHeartbeat(uint32_t now) {
 const char* codeName(uint8_t c) {
     static const char* names[] = {"?",           "GRANTED",   "DENIED",       "LOCKED_OUT",
                                   "FAULT",       "BUSY",      "ENROLL_AGAIN", "ENROLL_OK",
-                                  "ENROLL_FAIL", "LOCKING",   "LOCK_REFUSED", "PIN_SET"};
-    return c < 12 ? names[c] : "?";
+                                  "ENROLL_FAIL", "LOCKING",   "LOCK_REFUSED", "PIN_SET",
+                                  "PAY_MODE"};
+    return c < 13 ? names[c] : "?";
 }
 
 void onAuthResult(const proto::AuthResult& r, uint32_t now) {
@@ -439,9 +525,55 @@ void onAuthResult(const proto::AuthResult& r, uint32_t now) {
             play(BEEP_GRANTED);
             showResult("SHARED PIN CHANGED", "SAVED", Tone::Ok, RESULT_OK_MS, now);
             break;
+        case proto::AUTH_PAY_MODE:
+            play(BEEP_INFO);
+            showResult("PAY MODE: NO CARDS", "PRESS #", Tone::Info, RESULT_FAIL_MS, now);
+            break;
         default:
             showResult("LOCK FAULT", "FAULT", Tone::Fail, RESULT_FAIL_MS, now);
             break;
+    }
+}
+
+Ui homeUi() { return payMode() ? Ui::PayIdle : Ui::CardWait; }
+
+void onPayInfo(const proto::PayInfo& p, uint32_t now) {
+    gPayAmount = p.amountNgn;
+    const bool asking = gUi == Ui::PayWait || gUi == Ui::PayQr;
+    Serial.printf("[pay] info state=%u secs=%u\n", p.state, p.secsLeft);
+    switch (p.state) {
+        case proto::PAY_IDLE:
+        case proto::PAY_GETTING:
+            if (gUi == Ui::PayIdle) gUiDirty = true;
+            break;
+        case proto::PAY_SHOW:
+            if (!asking || !p.urlLen || p.urlLen > proto::PAY_URL_MAX) break;
+            memcpy(gPayUrl, p.url, p.urlLen);
+            gPayUrl[p.urlLen] = 0;
+            gPayUntil = now + (uint32_t)p.secsLeft * 1000;
+            play(BEEP_INFO);
+            setUi(Ui::PayQr, now);
+            break;
+        case proto::PAY_PAID:   // from any screen: the payment is real (checked by the interior)
+            gPaidSawMove = gStatus.lock != proto::LOCK_LOCKED;
+            gPayStartMs = now;
+            gPayUntil = 0;   // reused below as the "LOCKED" timer
+            if (WELCOME_TUNE) play(TUNE_WELCOME);
+            else play(BEEP_GRANTED);
+            setUi(Ui::PayDoor, now);
+            break;
+        default: {
+            if (!asking) break;
+            const char* l1 = p.state == proto::PAY_OFFLINE ? "PAYMENTS OFFLINE"
+                           : p.state == proto::PAY_BUSY    ? "DOOR IN USE"
+                           : p.state == proto::PAY_ALARM   ? "ALARM IS ON"
+                           : p.state == proto::PAY_EXPIRED ? "CODE EXPIRED"
+                                                           : "CAN'T TAKE PAYMENT";
+            play(BEEP_DENIED);
+            showResult(l1, p.state == proto::PAY_BUSY ? "WAIT" : p.state == proto::PAY_EXPIRED ? "PRESS #" : "SORRY",
+                       Tone::Fail, PAY_MSG_MS, now);
+            break;
+        }
     }
 }
 
@@ -469,8 +601,18 @@ void onMessage(const slink::RxResult& r, uint32_t now) {
                 } else if (s.alarm == proto::ALARM_NONE && gStatus.alarm != proto::ALARM_NONE && gPatLoop) {
                     stopBuzzer();
                 }
+                const bool wasPay = gStatus.flags & proto::STATUS_PAY_MODE;
+                if (gStatus.lock == proto::LOCK_LOCKED && s.lock != proto::LOCK_LOCKED) gPaidSawMove = true;
                 gStatus = s;
-                if (gUi == Ui::CardWait) gUiDirty = true;
+                if (gUi == Ui::CardWait || gUi == Ui::PayIdle || gUi == Ui::PayDoor) gUiDirty = true;
+                if (wasPay != payMode()) {
+                    Serial.printf("[ui] %s mode\n", payMode() ? "PAY" : "HOME");
+                    if (gUi == Ui::CardWait || gUi == Ui::PinEntry || gUi == Ui::PayIdle || gUi == Ui::PayWait ||
+                        gUi == Ui::PayQr || gUi == Ui::PayDoor) {
+                        wipeCredentials();
+                        setUi(payMode() ? Ui::PayIdle : Ui::CardWait, now);
+                    }
+                }
             }
             break;
         }
@@ -478,6 +620,12 @@ void onMessage(const slink::RxResult& r, uint32_t now) {
             proto::AuthResult a;
             memcpy(&a, r.payload, sizeof(a));
             onAuthResult(a, now);
+            break;
+        }
+        case proto::PAY_INFO: {
+            proto::PayInfo pi;
+            memcpy(&pi, r.payload, sizeof(pi));
+            onPayInfo(pi, now);
             break;
         }
         default:
@@ -604,6 +752,13 @@ void pollRfid(uint32_t now) {
     setUi(Ui::PinEntry, now);
 }
 
+void sendPay(uint8_t action, uint32_t now) {
+    proto::PayStart q = {};
+    esp_fill_random(&q.reqId, sizeof(q.reqId));
+    q.action = action;
+    sendMsg(proto::PAY_START, &q, sizeof(q), now);
+}
+
 void keypadIdleHook() {
     if (!gKeypad.active()) return;
     const char k = gKeypad.poll(millis());
@@ -666,6 +821,28 @@ void handleKeys(uint32_t now) {
     }
 }
 
+// Pay mode keys: '#' asks for the QR, '*' goes back.
+void handlePayKeys(uint32_t now) {
+    const char k = nextKey(now);
+    if (!k) return;
+    gLastActivityMs = now;
+    if (!gOled.isOn()) {
+        gUiDirty = true;   // first key only wakes the screen
+        return;
+    }
+    Serial.printf("[key] %c\n", k >= '0' && k <= '9' ? 'd' : k);
+    if (k == KEY_SUBMIT && (gUi == Ui::PayIdle || gUi == Ui::PayQr)) {
+        Serial.println("[ui] pay: QR requested");
+        sendPay(proto::PAY_ACT_START, now);
+        gPayStartMs = now;
+        if (gUi == Ui::PayIdle) setUi(Ui::PayWait, now);
+    } else if (k == KEY_CLEAR && (gUi == Ui::PayWait || gUi == Ui::PayQr)) {
+        Serial.println("[ui] pay: back");
+        sendPay(proto::PAY_ACT_CANCEL, now);
+        setUi(Ui::PayIdle, now);
+    }
+}
+
 #ifdef ATDS_TEST_HOOKS
 // TEST BUILD ONLY (env:exterior_test). "auth <uid hex> <pin>" over USB serial
 // stands in for the RC522 and keypad so tools/link_test.py can drive the whole
@@ -685,6 +862,29 @@ bool parseUid(const char* s, uint8_t* out, uint8_t& len) {
 }
 
 void testCommand(char* line, uint32_t now) {
+    // "qr <fee> <url>": show a payment QR as if the interior sent it (scan tests).
+    if (!strncmp(line, "qr ", 3)) {
+        char* fee = strtok(line + 3, " ");
+        char* url = strtok(nullptr, " ");
+        if (!fee || !url || strlen(url) > proto::PAY_URL_MAX) {
+            Serial.println("[test] usage: qr <fee NGN> <url up to 55 chars>");
+            return;
+        }
+        gPayAmount = (uint32_t)atoi(fee);
+        strlcpy(gPayUrl, url, sizeof(gPayUrl));
+        gPayUntil = now + 120000;
+        gPayTest = true;
+        setUi(Ui::PayQr, now);
+        int size = 0;
+        const bool ok = gOled.qr(0, 0, gPayUrl, PAY_QR_MAX_VERSION, PAY_QR_INVERTED, &size);
+        Serial.printf("[test] qr %s: %d modules, %u chars\n", ok ? "shown" : "DOES NOT FIT", size, (unsigned)strlen(url));
+        return;
+    }
+    if (!strncmp(line, "key ", 4) && line[4]) {   // pay mode: simulated keypad key
+        if ((uint8_t)(gKeyHead - gKeyTail) < sizeof(gKeyQueue)) gKeyQueue[gKeyHead++ % sizeof(gKeyQueue)] = line[4];
+        Serial.printf("[test] key %c queued\n", line[4]);
+        return;
+    }
     char* cmd = strtok(line, " ");
     char* uid = strtok(nullptr, " ");
     char* pin = strtok(nullptr, " ");
@@ -810,9 +1010,45 @@ void loop() {
 
     switch (gUi) {
         case Ui::Linking:
-            if (up) setUi(Ui::CardWait, now);
+            if (up) setUi(homeUi(), now);
+            break;
+        case Ui::PayIdle:
+        case Ui::PayWait:
+        case Ui::PayQr:
+        case Ui::PayDoor:
+            if (!up && !gPayTest) {
+                setUi(Ui::Linking, now);
+                break;
+            }
+            handlePayKeys(now);
+            if (gUi == Ui::PayWait && now - gPayStartMs > PAY_WAIT_TIMEOUT_MS) {
+                sendPay(proto::PAY_ACT_CANCEL, now);
+                showResult("NO ANSWER", "TRY AGAIN", Tone::Fail, PAY_MSG_MS, now);
+            } else if (gUi == Ui::PayQr && (int32_t)(now - gPayUntil) >= 0) {
+                gPayTest = false;
+                sendPay(proto::PAY_ACT_CANCEL, now);
+                showResult("CODE EXPIRED", "PRESS #", Tone::Info, PAY_MSG_MS, now);
+            } else if (gUi == Ui::PayQr && now - gLastPayDraw >= 1000) {
+                gLastPayDraw = now;
+                gUiDirty = true;   // countdown
+            } else if (gUi == Ui::PayDoor) {
+                const bool done = gPaidSawMove && gStatus.lock == proto::LOCK_LOCKED;
+                if (done && !gPayUntil) gPayUntil = now | 1;   // show "LOCKED" briefly
+                if ((done && now - gPayUntil > 2000) || now - gPayStartMs > PAY_DOOR_TIMEOUT_MS ||
+                    gStatus.lock == proto::LOCK_FAULT) {
+                    gPayUntil = 0;
+                    if (gStatus.lock == proto::LOCK_FAULT) showResult("LOCK PROBLEM", "SORRY", Tone::Fail, PAY_MSG_MS, now);
+                    else setUi(Ui::PayIdle, now);
+                }
+            } else if (gUi == Ui::PayIdle && gOled.isOn() && now - gLastActivityMs > OLED_SLEEP_MS * 10) {
+                gOled.power(false);   // 5 minutes idle: screen off (any key wakes it)
+            }
             break;
         case Ui::CardWait:
+            if (payMode()) {
+                setUi(Ui::PayIdle, now);
+                break;
+            }
             if (!up) {
                 setUi(Ui::Linking, now);
                 break;
@@ -830,15 +1066,15 @@ void loop() {
             }
             break;
         case Ui::Result:
-            if ((int32_t)(now - gResultUntil) >= 0) setUi(up ? Ui::CardWait : Ui::Linking, now);
+            if ((int32_t)(now - gResultUntil) >= 0) setUi(up ? homeUi() : Ui::Linking, now);
             break;
         case Ui::Lockout:
-            if ((int32_t)(now - gLockoutUntil) >= 0) setUi(up ? Ui::CardWait : Ui::Linking, now);
+            if ((int32_t)(now - gLockoutUntil) >= 0) setUi(up ? homeUi() : Ui::Linking, now);
             break;
     }
 
     // While asleep in CardWait, only wake the display for a state change.
-    if (gUi != Ui::CardWait || gOled.isOn() || gUiDirty) render(now);
+    if ((gUi != Ui::CardWait && gUi != Ui::PayIdle) || gOled.isOn() || gUiDirty) render(now);
     serviceBuzzer(now);
     updateLeds(now);
 

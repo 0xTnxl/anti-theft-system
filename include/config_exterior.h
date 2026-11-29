@@ -46,6 +46,16 @@ constexpr uint32_t OLED_I2C_HZ = 100000;   // 400 kHz failed on the bench wiring
 constexpr bool OLED_FLIP = false;     // rotate 180 degrees
 constexpr uint8_t OLED_COL_OFFSET = 0;   // 0 = SSD1306, 2 = SH1106 (find out with kick test 'oled')
 constexpr uint32_t OLED_SLEEP_MS = 30000;
+// ---- Pay mode (docs/PAY_MODE.md) -------------------------------------------
+// The payment QR is drawn at 1 pixel per module (29 x 29 + 1 px border): about
+// 5 mm on the 0.91" screen, which needs a phone held close. Not yet tested
+// with real phones (OPEN_QUESTIONS.md). PAY_QR_INVERTED draws lit modules on
+// the dark screen instead (a wider quiet zone, but some cameras can't read it).
+constexpr bool PAY_QR_INVERTED = false;
+constexpr int PAY_QR_MAX_VERSION = 3;            // 29 modules: the most that fits 32 rows
+constexpr uint32_t PAY_WAIT_TIMEOUT_MS = 20000;  // no QR from the interior by then: give up
+constexpr uint32_t PAY_DOOR_TIMEOUT_MS = 90000;  // paid-entry screen ends by itself after this
+constexpr uint32_t PAY_MSG_MS = 3000;
 // Self-repair: resend the OLED setup and the full frame this often, and at once
 // after a failed I2C write. Each repair resets the RC522 (shared GPIO22), which
 // the card poll already handles.

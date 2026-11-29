@@ -215,8 +215,10 @@ dl.kv dt{color:var(--mute)}dl.kv dd{margin:0;text-align:right;font-variant-numer
      <div class="li"><div><b>Clock</b><p class="mute small" id="clockTxt"></p></div><button class="btn sm" onclick="syncTime()">Set from this device</button></div>
      <div class="li"><div><b>App password</b><p class="mute small">Used to sign in to this app</p></div><button class="btn sm" onclick="chpw()">Change</button></div>
      <div class="li"><div><b>Secure address</b><p class="mute small" id="certTxt"></p></div><label class="btn sm">Upload<input type="file" id="certFile" accept=".pem,.cer,.crt" hidden onchange="upCert(this)"></label></div>
+     <div class="li"><div><b>Door mode</b><p class="mute small" id="modeTxt"></p></div><button class="btn sm" onclick="modeSheet()">Change</button></div>
      <div class="li"><div><b>Home WiFi</b><p class="mute small" id="homeTxt"></p></div><button class="btn sm" onclick="homeWifi()">Set up</button></div>
-     <div class="li"><div><b>Zend</b><p class="mute small" id="zendTxt"></p></div><button class="btn sm" onclick="zendLink()" id="zendBtn">Link</button></div></div>
+     <div class="li"><div><b>Zend</b><p class="mute small" id="zendTxt"></p></div><button class="btn sm" onclick="zendLink()" id="zendBtn">Link</button></div>
+     <div class="li"><div><b>Entry messages</b><p class="mute small" id="botTxt"></p></div><button class="btn sm" onclick="botSheet()">Set up</button></div></div>
     <details class="card tech"><summary>Technical details</summary><dl class="kv" id="techDl"></dl></details>
     <button class="btn big ghost danger" onclick="logout()">Sign out</button>
    </div>
@@ -300,7 +302,7 @@ const ALARMS={FORCED_DOOR:'the door was opened while it was locked',VIBRATION:'t
  TAMPER_RF:'someone sent fake signals to the lock',BOLT_TAMPER:'the bolt was moved by hand',MOTION:'someone moved near the door while it was locked'};
 const ALARM_BY_D=['','FORCED_DOOR','VIBRATION','TAMPER_LINK','TAMPER_RF','BOLT_TAMPER','MOTION'];
 const WA_TXT=['','The door was locked','The alarm was switched off','The keypad pause was ended','Adding a card was started','Changing the PIN was started',
- 'A card was removed','The clock was set','The app password was changed','A change was cancelled','A card was renamed','The secure address was renewed','The home WiFi was changed','The Zend link was changed'];
+ 'A card was removed','The clock was set','The app password was changed','A change was cancelled','A card was renamed','The secure address was renewed','The home WiFi was changed','The Zend link was changed','The door mode was changed'];
 const who=s=>NAMES[s]||('Card '+(s+1));
 const lastOf=f=>{for(let i=EV.length-1;i>=0;i--)if(f(EV[i]))return EV[i];return null};
 const uniq=a=>a.filter((x,i)=>a.indexOf(x)==i);
@@ -354,6 +356,10 @@ function describe(e){const w=e.slot>=0?who(e.slot):'Someone';
  case'WEB_LOGIN_FAIL':return{k:'warn',s:1,t:'Someone typed the wrong app password'};
  case'PHONE_PIN':return{k:'info',s:0,t:'A PIN was sent from a phone'};
  case'ZEND_COMMAND':return{k:e.d==1&&e.a1?'lock':'info',s:e.d==1?1:0,t:e.d==1?(e.a1?'The door was locked from the Zend app':"A lock request from the Zend app didn't work"):e.d==5?'An old request from the Zend app was ignored':'The Zend app asked about the door'};
+ case'PAY_ENTRY':return{k:'unlock',s:1,t:`Someone paid ₦${Math.round(e.a1/100).toLocaleString()} and the door opened`};
+ case'PAY_REFUSED':return{k:'warn',s:1,t:`₦${Math.round(e.a1/100).toLocaleString()} was paid but nobody was let in. Please refund it in Zend`};
+ case'PAY_REQUEST':return{k:'info',s:0,t:'A payment code was shown at the door'};
+ case'MODE':return{k:'info',s:1,t:e.d?`The door was switched to pay mode (₦${Number(e.a1).toLocaleString()})`:'The door was switched to home mode'};
  case'ZEND_ALERT':return{k:'info',s:0,t:'An alert was sent to your phone'};
  case'ZEND_ANCHOR':return{k:'info',s:0,t:'Your history was sealed with Zend'};
  case'HOME_WIFI':return{k:e.d?'info':'warn',s:0,t:e.d?'The door joined your home WiFi':'The door lost your home WiFi'};
@@ -361,6 +367,7 @@ function describe(e){const w=e.slot>=0?who(e.slot):'Someone';
  return{k:'info',s:0,t:e.ev}}
 const KI={in:'in',lock:'lock',warn:'alert',bad:'alert',info:'dot'};
 function situation(){if(!S)return{tone:'info',icon:'dot',title:'Connecting…',line:"I'm checking on your door."};
+ if(S.mode=='pay'&&S.alarm=='NONE'&&S.lock=='LOCKED')return{tone:'ok',icon:'lock',title:'Pay mode',line:`Locked. Visitors pay ₦${Number(S.fee).toLocaleString()} at the door to come in.`};
  if(S.alarm!='NONE')return{tone:'bad',icon:'alert',title:'Alarm',line:`The alarm went off because ${ALARMS[S.alarm]||'something unusual happened'}.`};
  if(S.lock=='FAULT')return{tone:'bad',icon:'alert',title:'Lock needs a look',line:'The lock got stuck while moving. Please check nothing is blocking the bolt, then try locking again.'};
  const m={LOCKED:['ok','lock','Locked','Your door is locked and safe.'],
@@ -410,7 +417,7 @@ function renderHome(){const s=situation();$('hHello').textContent=greeting();
   .map(([l,v,t])=>`<div class="gl"><span>${esc(l)}</span><b><span class="dot d-${t}"></span>${esc(v)}</b></div>`).join('')}
 function renderFeed(){const tech=$('tech').checked;
  const l=EV.slice().reverse().filter(e=>{const d=describe(e);if(!tech&&!d.s)return false;
-  if(filter=='in')return e.ev=='GRANTED'||e.ev=='DOOR_OPEN'||(e.ev=='LOCK_REQUEST'&&e.d)||(e.ev=='WEB_ACTION'&&e.d==1);
+  if(filter=='in')return e.ev=='GRANTED'||e.ev=='PAY_ENTRY'||e.ev=='DOOR_OPEN'||(e.ev=='LOCK_REQUEST'&&e.d)||(e.ev=='WEB_ACTION'&&e.d==1);
   if(filter=='warn')return d.k=='warn'||d.k=='bad';return true});
  if(!l.length){$('feedAll').innerHTML=`<div class="card empty">${filter=='warn'?'Nothing to worry about. All calm.':'Nothing to show yet.'}</div>`;return}
  let h='',g=null;for(const e of l){const gg=dayGroup(e);if(gg!==g){if(g!==null)h+='</ul></div>';g=gg;h+=`<div class="card"><h2 class="grp">${esc(gg)}</h2><ul class="feed">`}h+=feedItems([e])}
@@ -431,7 +438,16 @@ function homeWifi(){sheet('Home WiFi','<p class="mute">Lets the door send alerts
 function zendLink(){if(S&&S.zend&&S.zend.paired){sheet('Unlink from Zend?','<p class="mute">Alerts and remote locking will stop. The door keeps working.</p>',[['Yes, unlink','pri danger',()=>{act('zend',{off:'1'})}],['Keep it','ghost']]);return}
  sheet('Link to Zend','<p class="mute">On a computer run <b>zend device pair "Front door"</b>, approve it in the Zend app, then copy the two values here.</p><label for="zk">Device key</label><input type="text" id="zk" placeholder="zdevice_live_…" autocomplete="off"><label for="zs">Signing secret</label><input type="password" id="zs" placeholder="zdsig_…" autocomplete="off">',
  [['Link','pri',async()=>{await act('zend',{key:$('zk').value,secret:$('zs').value})}],['Cancel','ghost']])}
+function modeSheet(){const pay=S&&S.mode=='pay';
+ sheet('Door mode',`<p class="mute"><b>Home:</b> card and PIN open the door, as now.<br><b>Pay:</b> visitors press # at the door, scan the code and pay. A payment opens the door once, and it locks again by itself. Cards don't open the door in pay mode. Pay mode is for places like gyms or toilets, not a home.</p><label for="fee">Fee in naira (50 to 100,000)</label><input type="number" id="fee" min="50" max="100000" value="${S?S.fee:500}">`,
+ [[pay?'Update the fee':'Switch to pay mode','pri',async()=>{const f=+$('fee').value;if(!(f>=50&&f<=100000)){toast('The fee must be 50 to 100,000 naira.');return false}await act('mode',{mode:'pay',fee:f})}],
+  ...(pay?[['Back to home mode','ghost',async()=>{await act('mode',{mode:'home'})}]]:[]),['Cancel','ghost']])}
+function botSheet(){const Z=S&&S.zend||{};
+ sheet('Entry messages','<p class="mute">A Zend bot can message you each time someone comes in, paid or with a card, and for every alert. Make one with <b>zend bot create "Front door" --scopes read,dm_send</b> (no money scopes). Then send the bot one message from your Zend so it may write to you.</p><label for="bk">Bot key'+(Z.bot=='on'?' (saved; leave empty to keep it)':'')+'</label><input type="password" id="bk" placeholder="zbot_live_…" autocomplete="off"><label for="bn">Send messages to (up to 3)</label><input type="text" id="bn" placeholder="@you, @manager" value="'+esc(Z.notify||'')+'">',
+ [['Save','pri',async()=>{await act('bot',{key:$('bk').value,notify:$('bn').value})}],['Remove the bot','ghost',async()=>{await act('bot',{key:'',off:'1',notify:''})}],['Cancel','ghost']])}
 function renderSettings(){const cd=certDays();const H=S.home||{},Z=S.zend||{};
+ $('modeTxt').textContent=S.mode=='pay'?`Pay: ₦${Number(S.fee).toLocaleString()} to enter, locks by itself`:'Home: card and PIN';
+ $('botTxt').textContent=Z.bot=='on'?(Z.notify?'Messages go to '+Z.notify:'Bot set, but nobody to message yet'):Z.bot=='bad'?'Zend refused the bot key. It may have expired (90 days)':'Off';
  $('homeTxt').textContent=!H.set?'Not set up':H.up?'Connected to '+H.ssid:'Trying to reach '+H.ssid;
  $('zendTxt').textContent=!Z.paired?'Not linked: alerts stay on this WiFi only':Z.online?'Linked: alerts go to your phone':H.up?'Linked, Zend not reachable right now':'Linked, needs home WiFi';
  $('zendBtn').textContent=Z.paired?'Unlink':'Link';

@@ -76,6 +76,7 @@ class Zend {
   int lastStatus() const { return _lastStatus; }
   /// PEM roots to trust instead of the built-in ones (ESP32, ESP8266, UNO R4 WiFi).
   void setRootCA(const char* pem) { _rootCA = pem; }
+  const char* rootCA() const { return _rootCA; }  // [ATDS patch] reused for the bot API
 
   /// HMAC-SHA256(secret, line) as hex, for checking the published test vector.
   static String hmacHex(const String& secret, const String& line);

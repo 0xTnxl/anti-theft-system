@@ -12,8 +12,10 @@ enum MsgType : uint8_t {
     AUTH_REQUEST = 0x20,   // exterior -> interior
     AUTH_RESULT = 0x21,    // interior -> exterior
     LOCK_REQUEST = 0x22,   // exterior -> interior: card + 'A' (no PIN)
+    PAY_START = 0x23,      // exterior -> interior: pay mode, '#' pressed (or '*' to cancel)
     HEARTBEAT = 0x30,      // exterior -> interior
     STATUS = 0x31,         // interior -> exterior
+    PAY_INFO = 0x32,       // interior -> exterior: payment QR and progress (pay mode)
 };
 
 constexpr size_t UID_MAX = 10;
@@ -32,6 +34,7 @@ enum AuthCode : uint8_t {
     AUTH_LOCKING = 9,        // lock request accepted, bolt being thrown (or already locked)
     AUTH_LOCK_REFUSED = 10,  // attemptsLeft carries a LockRefusal reason
     AUTH_PIN_SET = 11,       // shared PIN changed
+    AUTH_PAY_MODE = 12,      // the door is in pay mode: cards do nothing, pay to enter
 };
 
 enum LockRefusal : uint8_t {
@@ -67,8 +70,35 @@ enum StatusFlags : uint8_t {
     STATUS_ENROLL = 0x04,
     STATUS_DOOR_OPEN = 0x08,
     STATUS_PHONE_PIN = 0x10,   // a dashboard PIN is waiting: card + '#' with no digits uses it
+    STATUS_PAY_MODE = 0x20,    // pay mode: entry by payment (Zend), no cards
 };
 
+// Pay mode (docs/PAY_MODE.md).
+enum PayAction : uint8_t { PAY_ACT_START = 1, PAY_ACT_CANCEL = 2 };
+enum PayState : uint8_t {
+    PAY_IDLE = 0,      // fee only, for the idle screen
+    PAY_GETTING = 1,   // asking Zend for a payment request
+    PAY_SHOW = 2,      // url + secsLeft: show the QR
+    PAY_PAID = 3,      // verified payment: the door is opening
+    PAY_EXPIRED = 4,   // QR time is up
+    PAY_OFFLINE = 5,   // no home WiFi or Zend not reachable
+    PAY_ERROR = 6,     // Zend refused the request
+    PAY_BUSY = 7,      // the door is not locked and idle yet
+    PAY_ALARM = 8,     // an alarm is on: no paid entry until it is cleared
+};
+constexpr size_t PAY_URL_MAX = 55;   // QR version 3 (29 x 29) holds 53 bytes; the interior checks
+struct __attribute__((packed)) PayStart {
+    uint32_t reqId;
+    uint8_t action;      // PayAction
+    uint8_t reserved[3];
+};
+struct __attribute__((packed)) PayInfo {
+    uint8_t state;       // PayState
+    uint8_t urlLen;
+    uint16_t secsLeft;   // PAY_SHOW: seconds the QR stays valid
+    uint32_t amountNgn;  // the fee
+    char url[56];        // PAY_SHOW only, not terminated, zero padded
+};
 struct __attribute__((packed)) AuthRequest {
     uint32_t reqId;
     uint8_t uidLen;
@@ -109,6 +139,8 @@ static_assert(sizeof(AuthResult) == 8, "AuthResult layout");
 static_assert(sizeof(LockRequest) == 24, "LockRequest layout");
 static_assert(sizeof(Heartbeat) == 8, "Heartbeat layout");
 static_assert(sizeof(Status) == 4, "Status layout");
+static_assert(sizeof(PayStart) == 8, "PayStart layout");
+static_assert(sizeof(PayInfo) == 64, "PayInfo layout (secure link MAX_PAYLOAD)");
 
 // Exact payload size for a type, 0 for unknown types.
 inline size_t payloadSize(uint8_t type) {
@@ -118,6 +150,8 @@ inline size_t payloadSize(uint8_t type) {
         case LOCK_REQUEST: return sizeof(LockRequest);
         case HEARTBEAT: return sizeof(Heartbeat);
         case STATUS: return sizeof(Status);
+        case PAY_START: return sizeof(PayStart);
+        case PAY_INFO: return sizeof(PayInfo);
         default: return 0;
     }
 }

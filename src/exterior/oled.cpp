@@ -1,5 +1,7 @@
 #include "oled.h"
 
+#include <qrcode.h>
+
 #include <Arduino.h>
 #include <Wire.h>
 #include <string.h>
@@ -73,6 +75,51 @@ void Oled::cmds(const uint8_t* c, uint8_t n) {
 }
 
 void Oled::clear() { memset(buf_, 0, sizeof(buf_)); }
+
+void Oled::fillRect(int x, int y, int w, int h, bool on) {
+    for (int yy = y; yy < y + h; yy++)
+        for (int xx = x; xx < x + w; xx++) {
+            if (xx < 0 || xx >= W || yy < 0 || yy >= H) continue;
+            const uint8_t bit = (uint8_t)(1 << (yy & 7));
+            if (on) buf_[xx + (yy / 8) * W] |= bit;
+            else buf_[xx + (yy / 8) * W] &= (uint8_t)~bit;
+        }
+}
+
+namespace {
+// esp_qrcode hands the finished code to a callback; it is drawn from there.
+struct QrJob {
+    Oled* o;
+    int x, y, quiet;
+    bool inverted, ok;
+    int size;
+} gQrJob;
+
+void qrDraw(esp_qrcode_handle_t q) {
+    QrJob& j = gQrJob;
+    const int n = esp_qrcode_get_size(q);
+    j.size = n;
+    if (j.y + n + 2 * j.quiet > Oled::H || j.x + n + 2 * j.quiet > Oled::W) return;
+    if (!j.inverted) j.o->fillRect(j.x, j.y, n + 2 * j.quiet, n + 2 * j.quiet, true);
+    for (int my = 0; my < n; my++)
+        for (int mx = 0; mx < n; mx++) {
+            const bool dark = esp_qrcode_get_module(q, mx, my);
+            if (dark == j.inverted) j.o->fillRect(j.x + j.quiet + mx, j.y + j.quiet + my, 1, 1, j.inverted);
+        }
+    j.ok = true;
+}
+}  // namespace
+
+bool Oled::qr(int x, int y, const char* text, int maxVersion, bool inverted, int* sizeOut) {
+    gQrJob = {this, x, y, 1, inverted, false, 0};
+    esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
+    cfg.display_func = qrDraw;
+    cfg.max_qrcode_version = maxVersion;
+    cfg.qrcode_ecc_level = ESP_QRCODE_ECC_LOW;
+    const bool ok = esp_qrcode_generate(&cfg, text) == ESP_OK && gQrJob.ok;
+    if (sizeOut) *sizeOut = gQrJob.size;
+    return ok;
+}
 
 void Oled::pixel(int x, int y) {
     if (x < 0 || x >= W || y < 0 || y >= H) return;

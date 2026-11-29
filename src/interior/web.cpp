@@ -529,6 +529,20 @@ esp_err_t hAction(httpd_req_t* r) {
               : ssid.length() ? "joining your home WiFi" : "home WiFi switched off";
         for (unsigned i = 0; i < pass.length(); i++) pass.setCharAt(i, '0');
         for (unsigned i = 0; i < q.body.length(); i++) q.body.setCharAt(i, '0');
+    } else if (a == "mode") {   // local only: never offered as a Zend command
+        code = evlog::WA_MODE;
+        ok = app::setMode(q.arg("mode") == "pay", (uint32_t)q.arg("fee").toInt(), msg);
+    } else if (a == "bot") {
+        code = evlog::WA_ZEND;
+        String key = q.arg("key"), who = q.arg("notify");
+        key.trim();
+        who.trim();
+        ok = true;
+        if (q.has("key") && (key.length() || q.arg("off") == "1")) ok = zendlink::setBotKey(key.c_str());
+        if (ok && q.has("notify")) ok = zendlink::setNotify(who.c_str());
+        msg = ok ? "saved" : "the bot key starts with zbot_; handles use letters, numbers, . and _";
+        for (unsigned i = 0; i < key.length(); i++) key.setCharAt(i, '0');
+        for (unsigned i = 0; i < q.body.length(); i++) q.body.setCharAt(i, '0');
     } else if (a == "zend") {
         code = evlog::WA_ZEND;
         if (q.arg("off") == "1") {

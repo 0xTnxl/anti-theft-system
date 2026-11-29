@@ -45,6 +45,12 @@ constexpr uint8_t HOLD_DUTY_PCT = 25;      // push used to keep the latch at its
 constexpr int32_t HOLD_BAND_COUNTS = 150;  // hold: push back only when the shaft drifts this far
 constexpr uint32_t HOLD_MAX_MS = 15000;    // door not opened in time: release anyway
 constexpr uint32_t DOOR_OPEN_CONFIRM_MS = 1000;   // reed open this long = door pushed open
+// Pay mode (docs/PAY_MODE.md): the bolt locks by itself once the door has been
+// closed this long after a paid entry (or after the hold timed out).
+constexpr uint32_t PAY_RELOCK_MS = 3000;
+constexpr uint32_t PAY_OPEN_ALERT_MS = 120000;   // door left open: tell the owner
+constexpr uint32_t PAY_START_MIN_MS = 2000;      // '#' presses closer than this are ignored
+constexpr uint32_t PAY_FEE_MIN = 50, PAY_FEE_MAX = 100000, PAY_FEE_DEFAULT = 500;   // NGN (Zend limits)
 // TBC (Q26): true if a spring returns the latch by itself: release = motor off.
 constexpr bool RELEASE_BY_SPRING = false;
 // SW1 must close at "locked" and SW2 at "latch held"; reaching the turn count

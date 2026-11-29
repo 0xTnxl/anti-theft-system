@@ -160,7 +160,7 @@ bool writeRecord(Event e, uint8_t slot, uint8_t detail, uint32_t arg1, uint32_t 
     gHead.file = f;
     if (state == RTC_OK && t > gHead.lastRtc) gHead.lastRtc = t;
     saveHead();
-    if (gObserver) gObserver(e, detail, arg1);
+    if (gObserver) gObserver(e, slot, detail, arg1);
     return true;
 }
 
@@ -200,7 +200,7 @@ const char* eventName(uint8_t e) {
                               "TIME_SET",   "CLOCK_JUMP",   "CLOCK_BACKWARDS", "TIME_INVALID", "LOG_ROLLBACK",
                               "LOG_REPAIRED", "LOCKOUT_RESET", "LATCH_RELEASED", "WEB_LOGIN", "WEB_LOGIN_FAIL",
                               "PHONE_PIN",  "WEB_ACTION",   "OTA_START",     "OTA_INSTALLED", "OTA_FAIL",
-                              "OTA_CONFIRMED", "OTA_ROLLED_BACK", "HOME_WIFI", "ZEND_COMMAND", "ZEND_ANCHOR", "ZEND_ALERT"};
+                              "OTA_CONFIRMED", "OTA_ROLLED_BACK", "HOME_WIFI", "ZEND_COMMAND", "ZEND_ANCHOR", "ZEND_ALERT", "MODE", "PAY_ENTRY", "PAY_REFUSED", "PAY_REQUEST"};
     return e < sizeof(n) / sizeof(n[0]) ? n[e] : "?";
 }
 

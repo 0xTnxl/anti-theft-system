@@ -55,4 +55,13 @@ bool deleteCard(int slot, String& msg);
 bool setPhonePin(const char* pin, String& msg);
 bool setTime(uint32_t unixS, String& msg);
 bool updateAllowed(String& msg);   // bolt idle: safe to install an update and restart
+// Pay mode (docs/PAY_MODE.md). Switching is local only: dashboard or console.
+bool payMode();
+uint32_t feeNgn();
+bool setMode(bool pay, uint32_t feeNgn, String& msg);
+// From the Zend task (lock held):
+void payShow(const char* url, uint16_t secsLeft);   // QR ready for the exterior
+void payFail(uint8_t payState);                     // proto::PAY_OFFLINE / PAY_ERROR
+void payGranted(uint32_t kobo, uint32_t zendSeq);   // the request on screen was paid
+void payRefused(uint8_t reason, uint32_t kobo);     // paid, nobody let in
 }  // namespace app

@@ -14,6 +14,11 @@ public:
     void text(int x, int y, const char* s, uint8_t scale = 1);
     void textCentered(int y, const char* s, uint8_t scale = 1);
     static int textWidth(const char* s, uint8_t scale = 1);
+    void fillRect(int x, int y, int w, int h, bool on);
+    // QR code (esp_qrcode) at 1 pixel per module, dark modules unlit on a lit
+    // box that is `size` + 2*quiet pixels wide. Returns false if it doesn't fit.
+    // inverted: lit modules on the dark screen (some phone cameras read that).
+    bool qr(int x, int y, const char* text, int maxVersion, bool inverted, int* sizeOut = nullptr);
 
     bool commit();            // returns true if an I2C transfer happened
     void power(bool on);

@@ -7,7 +7,10 @@
 //   card + PIN  -> UNLOCKING 0 -> 3 turns -> HOLDING (latch held open)
 //   door opens  -> RELEASING 3 -> 2 turns -> UNLOCKED (no automatic relock)
 //   card + 'A'  -> LOCKING   2 -> 0 turns -> LOCKED
+// Pay mode (docs/PAY_MODE.md): a verified Zend payment replaces card + PIN,
+// and the bolt locks again by itself once the door is closed.
 #include <Arduino.h>
+#include <Preferences.h>
 #include <esp_random.h>
 #include <string.h>
 
@@ -412,6 +415,30 @@ uint32_t gPhonePinUntil = 0;
 
 bool gStatusDirtyFwd = false;
 bool phonePinActive(uint32_t now) { return gPhonePinLen && (int32_t)(gPhonePinUntil - now) > 0; }
+
+// ---- pay mode ----
+Preferences gModePrefs;
+bool gPayMode = false;
+uint32_t gFee = PAY_FEE_DEFAULT;
+proto::PayInfo gPayOut = {};
+bool gPayOutDirty = false;
+bool gPayIdleDirty = true;   // send the fee to the exterior's idle screen
+uint32_t gLastPayStartMs = 0;
+bool gPayStartSeen = false;
+bool gOpenAlerted = false;
+
+void queuePayInfo(uint8_t state, const char* url = nullptr, uint16_t secs = 0) {
+    gPayOut = {};
+    gPayOut.state = state;
+    gPayOut.amountNgn = gFee;
+    gPayOut.secsLeft = secs;
+    if (url) {
+        const size_t n = strnlen(url, sizeof(gPayOut.url));
+        memcpy(gPayOut.url, url, n);
+        gPayOut.urlLen = (uint8_t)n;
+    }
+    gPayOutDirty = true;
+}
 void clearPhonePin() {
     mbedtls_platform_zeroize(gPhonePin, sizeof(gPhonePin));
     if (gPhonePinLen) gStatusDirtyFwd = true;
@@ -851,6 +878,10 @@ proto::AuthResult handleAuth(const proto::AuthRequest& q, uint32_t now) {
         r.attemptsLeft = attemptsLeft();
         return r;
     }
+    if (gPayMode) {   // pay mode: cards do nothing (and nothing is counted)
+        r.code = proto::AUTH_PAY_MODE;
+        return r;
+    }
     if (!gate(r, now)) return r;
     const bool phone = q.pinLen == 0;
     if (gAdmin != Admin::None) {
@@ -936,6 +967,10 @@ proto::AuthResult handleLock(const proto::LockRequest& q, uint32_t now) {
         r.attemptsLeft = attemptsLeft();
         return r;
     }
+    if (gPayMode) {   // the bolt locks by itself in pay mode
+        r.code = proto::AUTH_PAY_MODE;
+        return r;
+    }
     if (!gate(r, now)) return r;
     const int slot = creds::findCard(q.uid, q.uidLen);
     if (slot < 0) {
@@ -983,9 +1018,36 @@ void sendStatus(uint32_t now) {
     if (gAdmin != Admin::None) s.flags |= proto::STATUS_ENROLL;
     if (!gDoorClosed.stable) s.flags |= proto::STATUS_DOOR_OPEN;
     if (phonePinActive(now)) s.flags |= proto::STATUS_PHONE_PIN;
+    if (gPayMode) s.flags |= proto::STATUS_PAY_MODE;
     sendMsg(proto::STATUS, &s, sizeof(s), now);
     gLastStatusMs = now;
     gStatusDirty = false;
+}
+
+// '#' (or '*' to close the QR) on the keypad in pay mode.
+void handlePayStart(const proto::PayStart& q, uint32_t now) {
+    if (!gPayMode) return;   // the exterior learns the mode from STATUS
+    if (q.action == proto::PAY_ACT_CANCEL) {
+        zendlink::payCancel();
+        return;
+    }
+    if (q.action != proto::PAY_ACT_START) return;
+    if (gPayStartSeen && !elapsed(now, gLastPayStartMs, PAY_START_MIN_MS)) return;
+    gPayStartSeen = true;
+    gLastPayStartMs = now;
+    uint8_t st = 0;
+    if (gAlarm != proto::ALARM_NONE) st = proto::PAY_ALARM;
+    else if (gLock == proto::LOCK_FAULT) st = proto::PAY_ERROR;
+    else if (gLock != proto::LOCK_LOCKED || gMotorOn) st = proto::PAY_BUSY;
+    else if (!zendlink::online()) st = proto::PAY_OFFLINE;
+    if (st) {
+        Serial.printf("[pay] '#' pressed, not now (state %u)\n", st);
+        queuePayInfo(st);
+        return;
+    }
+    Serial.printf("[pay] '#' pressed: asking Zend for a NGN %lu payment\n", (unsigned long)gFee);
+    zendlink::payWanted(gFee);
+    queuePayInfo(proto::PAY_GETTING);
 }
 
 void serviceLink(uint32_t now) {
@@ -997,6 +1059,7 @@ void serviceLink(uint32_t now) {
         if (r.kind == slink::RxResult::SessionUp) {
             Serial.println("[link] session established");
             gLastRxMs = now;
+            gPayIdleDirty = true;
         } else if (r.kind == slink::RxResult::Message && r.payloadLen == proto::payloadSize(r.type)) {
             gLastRxMs = now;
             if (r.type == proto::HEARTBEAT) {
@@ -1021,11 +1084,44 @@ void serviceLink(uint32_t now) {
                 const uint32_t t = millis();
                 sendMsg(proto::AUTH_RESULT, &res, sizeof(res), t);
                 sendStatus(t);
+            } else if (r.type == proto::PAY_START) {
+                proto::PayStart q;
+                memcpy(&q, r.payload, sizeof(q));
+                handlePayStart(q, now);
             }
         }
         mbedtls_platform_zeroize(r.payload, sizeof(r.payload));
     }
     if (gStatusDirty && elapsed(now, gLastStatusMs, 200) && gLink.established(now)) sendStatus(now);
+    if (gLink.established(now)) {
+        if (gPayIdleDirty && !gPayOutDirty) {
+            gPayIdleDirty = false;
+            proto::PayInfo idle = {};
+            idle.state = proto::PAY_IDLE;
+            idle.amountNgn = gFee;
+            sendMsg(proto::PAY_INFO, &idle, sizeof(idle), now);
+        }
+        if (gPayOutDirty) {
+            gPayOutDirty = false;
+            sendMsg(proto::PAY_INFO, &gPayOut, sizeof(gPayOut), now);
+        }
+    }
+}
+
+// Pay mode: lock again by itself, and tell the owner about a door left open.
+void payModeService(uint32_t now) {
+    if (!gPayMode) return;
+    if (gLock == proto::LOCK_UNLOCKED && !gMotorOn && !gHoldOn && gDoorClosed.stable &&
+        elapsed(now, gDoorClosed.stableSinceMs, PAY_RELOCK_MS)) {
+        Serial.println("[pay] door closed: locking again");
+        startLock(now);
+    }
+    if (gDoorClosed.stable) {
+        gOpenAlerted = false;
+    } else if (!gOpenAlerted && elapsed(now, gDoorClosed.stableSinceMs, PAY_OPEN_ALERT_MS)) {
+        gOpenAlerted = true;
+        zendlink::alert(zendlink::K_OPEN, "Your door has been open for 2 minutes. It locks again once it is closed.");
+    }
 }
 
 // --------------------------------------------------------------- console ---
@@ -1137,7 +1233,9 @@ void runCommand(char* cmd, uint32_t now) {
         Serial.println("status | enroll | setpin | cancel | list | delete <slot> | wipe yes | identify [s]");
         Serial.println("wifi | wifi pass <new> | webpass <new> | cert | cert csr | cert begin");
         Serial.println("homewifi | homewifi set <name> | <password> | homewifi off");
+        Serial.println("mode | mode home | mode pay <fee NGN>");
         Serial.println("zend | zend key <zdevice_...> | zend secret <zdsig_...> | zend test | zend off");
+        Serial.println("zend bot <zbot_live_...|off> | zend notify @handle,@handle | zend tz <minutes from UTC>");
         Serial.println("time | time set YYYY-MM-DDTHH:MM:SS (UTC) | log show [n] | log verify | log dump");
         if (CONSOLE_TEST_COMMANDS) Serial.println("test: lock | unlock | arm | disarm | clear | resetlockout");
     } else if (!strcmp(cmd, "status")) {
@@ -1169,12 +1267,25 @@ void runCommand(char* cmd, uint32_t now) {
         else if (arg && !strcmp(arg, "off")) {
             zendlink::forget();
             Serial.println("Zend key and secret removed from this door");
+        } else if (arg && !strncmp(arg, "bot ", 4)) {
+            const char* k = !strcmp(arg + 4, "off") ? "" : arg + 4;
+            Serial.println(zendlink::setBotKey(k) ? (k[0] ? "bot key saved" : "bot removed") : "expected zbot_live_...");
+        } else if (arg && !strncmp(arg, "notify", 6)) {
+            Serial.println(zendlink::setNotify(arg[6] == ' ' ? arg + 7 : "") ? "saved" : "handles: letters, digits, . and _, comma separated");
+        } else if (arg && !strncmp(arg, "tz ", 3)) {
+            Serial.println(zendlink::setTz(atoi(arg + 3)) ? "time zone saved" : "minutes from UTC, -720 to 840 (Nigeria: 60)");
         } else if (arg && !strcmp(arg, "test")) {
             zendlink::testAlert();
             Serial.println("test alert queued");
         } else {
             zendlink::printStatus();
         }
+    } else if (!strcmp(cmd, "mode")) {
+        String msg;
+        if (arg && !strcmp(arg, "home")) Serial.println((app::setMode(false, 0, msg), msg));
+        else if (arg && !strncmp(arg, "pay", 3)) Serial.println((app::setMode(true, arg[3] == ' ' ? atoi(arg + 4) : gFee, msg), msg));
+        else Serial.printf("%s mode%s (mode home | mode pay <fee NGN>)\n", gPayMode ? "PAY" : "HOME",
+                           gPayMode ? (String(", fee NGN ") + gFee).c_str() : "");
     } else if (!strcmp(cmd, "cert")) {
         certCommand(arg);
     } else if (!strcmp(cmd, "webpass") && arg) {
@@ -1418,6 +1529,12 @@ void setup() {
     simDoor(millis());
     gDoorWasClosed = gDoorClosed.stable;
     bootLockState(millis());
+    gModePrefs.begin("atds_mode", false);
+    gPayMode = gModePrefs.getBool("pay", false);
+    gFee = constrain(gModePrefs.getUInt("fee", PAY_FEE_DEFAULT), PAY_FEE_MIN, PAY_FEE_MAX);
+    Serial.printf("[mode] %s mode", gPayMode ? "PAY" : "HOME");
+    if (gPayMode) Serial.printf(", fee NGN %lu", (unsigned long)gFee);
+    Serial.println();
     Serial.printf("[int] PIR warm-up: intrusion input ignored for %lu s\n", (unsigned long)(PIR_WARMUP_MS / 1000));
     otaBoot();
     web::unlock();
@@ -1448,6 +1565,7 @@ void loopBody() {
     now = millis();
     motorService(now);
     updateLock(now);
+    payModeService(now);
     updateAlarmInputs(now);
     if (gAdmin != Admin::None && elapsed(now, gAdminSince, ENROLL_TIMEOUT_MS)) {
         Serial.println("[enroll] timed out: next card is treated as a normal login");
@@ -1508,7 +1626,7 @@ void statusJson(String& out) {
     homenet::statusJson(out);
     out += ',';
     zendlink::statusJson(out);
-    out += '}';
+    out += String(",\"mode\":\"") + (gPayMode ? "pay" : "home") + "\",\"fee\":" + gFee + "}";
 }
 
 // One sentence for the owner's phone (Zend "status" command).
@@ -1517,6 +1635,7 @@ void summary(String& out) {
     out = gLock == proto::LOCK_LOCKED ? "Your door is locked" : gLock == proto::LOCK_LOCKING ? "Your door is locking"
         : gLock == proto::LOCK_FAULT ? "The lock has a fault" : "Your door is not locked";
     out += gDoorClosed.stable ? " and closed." : " and open.";
+    if (gPayMode) out += String(" It is in pay mode (NGN ") + gFee + " to enter).";
     if (gAlarm != proto::ALARM_NONE) out += " The alarm is on.";
     if (!gLink.established(now)) out += " The keypad outside is not answering.";
     if (lockoutLeftS(now)) out += " The keypad is paused after wrong PINs.";
@@ -1583,6 +1702,10 @@ bool resetLockout(String& msg) {
 }
 
 bool startEnroll(String& msg) {
+    if (gPayMode) {
+        msg = "switch to home mode first: cards don't work in pay mode";
+        return false;
+    }
     startAdmin(Admin::Enroll, millis());
     msg = creds::pinSet() ? "tap the new card at the door and type the shared PIN, then #"
                           : "no shared PIN yet: tap a card and choose the PIN, then repeat both";
@@ -1590,6 +1713,10 @@ bool startEnroll(String& msg) {
 }
 
 bool startSetPin(String& msg) {
+    if (gPayMode) {
+        msg = "switch to home mode first: cards don't work in pay mode";
+        return false;
+    }
     if (!creds::count()) {
         msg = "enroll a card first";
         return false;
@@ -1616,7 +1743,73 @@ bool deleteCard(int slot, String& msg) {
     return true;
 }
 
+bool payMode() { return gPayMode; }
+uint32_t feeNgn() { return gFee; }
+
+bool setMode(bool pay, uint32_t fee, String& msg) {
+    if (pay && (fee < PAY_FEE_MIN || fee > PAY_FEE_MAX)) {
+        msg = "the fee must be NGN 50 to 100,000";
+        return false;
+    }
+    if (pay && !zendlink::paired()) {
+        msg = "link the door to Zend first (Settings > Zend)";
+        return false;
+    }
+    if (!pay) fee = gFee;
+    if (pay == gPayMode && fee == gFee) {
+        msg = pay ? "already in pay mode" : "already in home mode";
+        return true;
+    }
+    if (pay) {
+        endAdmin();
+        clearPhonePin();
+    } else {
+        zendlink::payCancel();
+    }
+    gPayMode = pay;
+    gFee = fee;
+    gModePrefs.putBool("pay", pay);
+    gModePrefs.putUInt("fee", fee);
+    evlog::append(evlog::EV_MODE, evlog::NO_SLOT, pay ? 1 : 0, fee);
+    gStatusDirty = true;
+    gPayIdleDirty = true;
+    Serial.printf("[mode] %s mode%s\n", pay ? "PAY" : "HOME", pay ? "" : ": card + PIN");
+    if (pay) Serial.printf("[mode] fee NGN %lu, cards ignored, bolt locks by itself\n", (unsigned long)fee);
+    msg = pay ? "pay mode on" : "home mode on";
+    return true;
+}
+
+void payShow(const char* url, uint16_t secsLeft) {
+    if (!gPayMode) return;
+    evlog::append(evlog::EV_PAY_REQUEST, evlog::NO_SLOT, 0, gFee);
+    queuePayInfo(proto::PAY_SHOW, url, secsLeft);
+}
+
+void payFail(uint8_t state) {
+    if (gPayMode) queuePayInfo(state);
+}
+
+void payRefused(uint8_t reason, uint32_t kobo) {
+    evlog::append(evlog::EV_PAY_REFUSED, evlog::NO_SLOT, reason, kobo);
+    Serial.printf("[pay] payment of %lu kobo refused (reason %u): the owner is told to refund\n",
+                  (unsigned long)kobo, reason);
+}
+
+void payGranted(uint32_t kobo, uint32_t zendSeq) {
+    if (!gPayMode) return payRefused(evlog::PR_NOT_PAY_MODE, kobo);
+    if (gAlarm != proto::ALARM_NONE) return payRefused(evlog::PR_ALARM, kobo);   // paying never silences an alarm
+    evlog::append(evlog::EV_PAY_ENTRY, evlog::NO_SLOT, 0, kobo, zendSeq);
+    Serial.printf("[pay] PAID %lu kobo: opening\n", (unsigned long)kobo);
+    requestUnlock(millis());
+    beep(2000, 80, 0, 1);
+    queuePayInfo(proto::PAY_PAID);
+}
+
 bool setPhonePin(const char* pin, String& msg) {
+    if (gPayMode) {
+        msg = "the phone PIN is not used in pay mode";
+        return false;
+    }
     const size_t n = strlen(pin);
     bool ok = n >= proto::PIN_MIN && n <= proto::PIN_MAX;
     for (size_t i = 0; ok && i < n; i++) ok = pin[i] >= '0' && pin[i] <= '9';
