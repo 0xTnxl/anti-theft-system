@@ -1842,6 +1842,21 @@ bool updateAllowed(String& msg) {
     return true;
 }
 
+// Test builds only (interior_sim / interior_bench): open or close the
+// simulated door from the dashboard API. Production builds refuse.
+bool simDoor(bool open, String& msg) {
+#ifdef ATDS_SIM_DOOR
+    gSimDoorOpen = open;
+    Serial.printf("[sim] door %s (from the app)\n", open ? "OPEN" : "closed");
+    msg = open ? "simulated door open" : "simulated door closed";
+    return true;
+#else
+    (void)open;
+    msg = "not a test build";
+    return false;
+#endif
+}
+
 bool setTime(uint32_t unixS, String& msg) {
     if (!evlog::setTime(unixS)) {
         msg = "no DS3231 clock fitted";

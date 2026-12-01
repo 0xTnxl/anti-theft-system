@@ -4,10 +4,13 @@
 #pragma once
 #include <stdint.h>
 
+#include "config_exterior.h"
+
 class Oled {
 public:
     static constexpr int W = 128;
-    static constexpr int H = 32;
+    static constexpr int H = OLED_ROWS;
+    static constexpr int TEXT_Y = (H - 32) / 2;   // 32-row layouts are centred
 
     bool begin(uint8_t sda, uint8_t scl, uint8_t addr, uint32_t hz, bool flip);
     void clear();
@@ -15,10 +18,13 @@ public:
     void textCentered(int y, const char* s, uint8_t scale = 1);
     static int textWidth(const char* s, uint8_t scale = 1);
     void fillRect(int x, int y, int w, int h, bool on);
-    // QR code (esp_qrcode) at 1 pixel per module, dark modules unlit on a lit
-    // box that is `size` + 2*quiet pixels wide. Returns false if it doesn't fit.
-    // inverted: lit modules on the dark screen (some phone cameras read that).
-    bool qr(int x, int y, const char* text, int maxVersion, bool inverted, int* sizeOut = nullptr);
+    // Full-screen QR code at 1 pixel per module (version 3 = 29 x 29 at most).
+    // style bit 0: inverted (lit modules, dark panel as the quiet zone)
+    // style bit 1: compact Zend link (version 2 = 25 x 25, 3-module border)
+    bool qr(const char* text, uint8_t style, int* sizeOut = nullptr);
+    void qrDump();                    // last QR as 0/1 rows on Serial (to decode on a PC)
+    void setContrast(uint8_t c);      // 0x8F normal; lower = less glow for cameras
+    uint8_t contrast() const { return contrast_; }
 
     bool commit();            // returns true if an I2C transfer happened
     void power(bool on);
@@ -51,6 +57,8 @@ private:
     void (*idle_)() = nullptr;
     uint32_t lastCommitMs_ = 0;
     bool flip_ = false;
+    uint8_t contrast_ = 0x8F;
+    bool qrEncode(const char* text, bool compact);
     uint8_t buf_[W * H / 8] = {};
     uint8_t sent_[W * H / 8] = {};
 };

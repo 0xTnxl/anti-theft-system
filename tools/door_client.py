@@ -39,6 +39,16 @@ class Door:
         ca = os.path.join(ROOT, "keys", "ca.crt")
         if os.path.exists(ca):
             self.ctx.load_verify_locations(ca)
+        # A door still on a Let's Encrypt *staging* certificate (test runs of
+        # renew_cert.py --staging): trust that staging intermediate, so the PC
+        # can log in and upload the real certificate. The name is still checked.
+        stg = os.path.join(ROOT, "dist", "door-fullchain-staging.pem")
+        if os.path.exists(stg) and hasattr(ssl, "VERIFY_X509_PARTIAL_CHAIN"):
+            pems = open(stg).read().split("-----END CERTIFICATE-----")
+            inter = [p + "-----END CERTIFICATE-----\n" for p in pems[1:] if "BEGIN CERTIFICATE" in p]
+            if inter:
+                self.ctx.load_verify_locations(cadata="".join(inter))
+                self.ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
         self.name = None
         self.cookie = ""
 

@@ -54,6 +54,7 @@ bool cancelAdmin(String& msg);
 bool deleteCard(int slot, String& msg);
 bool setPhonePin(const char* pin, String& msg);
 bool setTime(uint32_t unixS, String& msg);
+bool simDoor(bool open, String& msg);   // test builds only
 bool updateAllowed(String& msg);   // bolt idle: safe to install an update and restart
 // Pay mode (docs/PAY_MODE.md). Switching is local only: dashboard or console.
 bool payMode();

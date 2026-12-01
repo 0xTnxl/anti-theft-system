@@ -44,15 +44,21 @@ constexpr uint8_t PIN_I2C_SCL = 22;   // shared with RC522 RST
 constexpr uint8_t OLED_ADDR = 0x3C;
 constexpr uint32_t OLED_I2C_HZ = 100000;   // 400 kHz failed on the bench wiring
 constexpr bool OLED_FLIP = false;     // rotate 180 degrees
+// Panel height: 32 for the 0.91" 128x32, 64 for the 0.96" 128x64 (same wires).
+// A 64-row panel driven as 32 rows shows everything squashed into one half.
+// Screens are laid out for 32 rows and centred on a 64-row panel; the payment
+// QR uses the full height there (2 pixels per module).
+constexpr int OLED_ROWS = 64;
 constexpr uint8_t OLED_COL_OFFSET = 0;   // 0 = SSD1306, 2 = SH1106 (find out with kick test 'oled')
 constexpr uint32_t OLED_SLEEP_MS = 30000;
 // ---- Pay mode (docs/PAY_MODE.md) -------------------------------------------
-// The payment QR is drawn at 1 pixel per module (29 x 29 + 1 px border): about
-// 5 mm on the 0.91" screen, which needs a phone held close. Not yet tested
-// with real phones (OPEN_QUESTIONS.md). PAY_QR_INVERTED draws lit modules on
-// the dark screen instead (a wider quiet zone, but some cameras can't read it).
-constexpr bool PAY_QR_INVERTED = false;
-constexpr int PAY_QR_MAX_VERSION = 3;            // 29 modules: the most that fits 32 rows
+// The payment QR fills the screen on its own (no text) at 1 pixel per module:
+// about 5 mm on the 0.91" panel. Hold the phone 10-15 cm away and zoom in 2-3x
+// rather than close up (phones can't focus closer). Fee: on the screens before.
+// Style: bit 0 inverted (lit modules on the dark panel), bit 1 compact link
+// (25 x 25 instead of 29 x 29, bigger border). Test build: "qrstyle n".
+constexpr uint8_t PAY_QR_STYLE = 2;
+constexpr uint8_t PAY_QR_CONTRAST = 0x20;        // dimmer than normal (0x8F): less glow between modules
 constexpr uint32_t PAY_WAIT_TIMEOUT_MS = 20000;  // no QR from the interior by then: give up
 constexpr uint32_t PAY_DOOR_TIMEOUT_MS = 90000;  // paid-entry screen ends by itself after this
 constexpr uint32_t PAY_MSG_MS = 3000;

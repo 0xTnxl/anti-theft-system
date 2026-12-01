@@ -500,6 +500,7 @@ esp_err_t hAction(httpd_req_t* r) {
     else if (a == "setpin") { code = evlog::WA_SETPIN; ok = app::startSetPin(msg); }
     else if (a == "cancel") { code = evlog::WA_CANCEL; ok = app::cancelAdmin(msg); }
     else if (a == "delete") { code = evlog::WA_DELETE; ok = app::deleteCard(q.arg("slot").toInt(), msg); }
+    else if (a == "simdoor") { ok = app::simDoor(q.arg("open") == "1", msg); }
     else if (a == "time") {
         code = evlog::WA_TIME;
         const long t = q.arg("t").toInt();

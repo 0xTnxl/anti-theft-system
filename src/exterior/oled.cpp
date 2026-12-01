@@ -40,15 +40,15 @@ void Oled::sendInit(bool displayOffFirst) {
     if (displayOffFirst) cmds(&off, 1);
     const uint8_t init[] = {
         0xD5, 0x80,            // clock divide
-        0xA8, 0x1F,            // multiplex 32
+        0xA8, (uint8_t)(H - 1),   // multiplex = rows
         0xD3, 0x00,            // display offset
         0x40,                  // start line 0
         0x8D, 0x14,            // charge pump on
         0x20, 0x02,            // page addressing (SH1106 only has this mode)
         (uint8_t)(flip ? 0xA0 : 0xA1),   // segment remap
         (uint8_t)(flip ? 0xC0 : 0xC8),   // COM scan direction
-        0xDA, 0x02,            // COM pins for 128x32
-        0x81, 0x8F,            // contrast
+        0xDA, (uint8_t)(H == 64 ? 0x12 : 0x02),   // COM pins: 0x12 for 128x64, 0x02 for 128x32
+        0x81, contrast_,       // contrast (setContrast)
         0xD9, 0xF1,            // pre-charge
         0xDB, 0x40,            // VCOMH
         0xA4,                  // show RAM
@@ -86,39 +86,88 @@ void Oled::fillRect(int x, int y, int w, int h, bool on) {
         }
 }
 
-namespace {
-// esp_qrcode hands the finished code to a callback; it is drawn from there.
-struct QrJob {
-    Oled* o;
-    int x, y, quiet;
-    bool inverted, ok;
-    int size;
-} gQrJob;
-
-void qrDraw(esp_qrcode_handle_t q) {
-    QrJob& j = gQrJob;
-    const int n = esp_qrcode_get_size(q);
-    j.size = n;
-    if (j.y + n + 2 * j.quiet > Oled::H || j.x + n + 2 * j.quiet > Oled::W) return;
-    if (!j.inverted) j.o->fillRect(j.x, j.y, n + 2 * j.quiet, n + 2 * j.quiet, true);
-    for (int my = 0; my < n; my++)
-        for (int mx = 0; mx < n; mx++) {
-            const bool dark = esp_qrcode_get_module(q, mx, my);
-            if (dark == j.inverted) j.o->fillRect(j.x + j.quiet + mx, j.y + j.quiet + my, 1, 1, j.inverted);
-        }
-    j.ok = true;
+// QR codes through the encoder inside ESP-IDF's qrcode component (nayuki
+// qrcodegen). Its header isn't shipped, so the few functions used are declared here.
+extern "C" {
+enum qrcodegen_Ecc { qrcodegen_Ecc_LOW = 0 };
+enum qrcodegen_Mask { qrcodegen_Mask_AUTO = -1 };
+enum qrcodegen_Mode { qrcodegen_Mode_ALPHANUMERIC = 0x2, qrcodegen_Mode_BYTE = 0x4 };
+struct qrcodegen_Segment {
+    enum qrcodegen_Mode mode;
+    int numChars;
+    uint8_t* data;
+    int bitLength;
+};
+bool qrcodegen_encodeSegmentsAdvanced(const struct qrcodegen_Segment segs[], size_t len, enum qrcodegen_Ecc ecl,
+                                      int minVersion, int maxVersion, enum qrcodegen_Mask mask, bool boostEcl,
+                                      uint8_t tempBuffer[], uint8_t qrcode[]);
+struct qrcodegen_Segment qrcodegen_makeBytes(const uint8_t data[], size_t len, uint8_t buf[]);
+struct qrcodegen_Segment qrcodegen_makeAlphanumeric(const char* text, uint8_t buf[]);
+int qrcodegen_getSize(const uint8_t qrcode[]);
+bool qrcodegen_getModule(const uint8_t qrcode[], int x, int y);
 }
+
+namespace {
+constexpr int QR_MAX_VER = 3;                                     // 29 modules: all that fits 32 rows
+constexpr size_t QR_BUF = ((QR_MAX_VER * 4 + 17) * (QR_MAX_VER * 4 + 17) + 7) / 8 + 1;
+uint8_t gQr[QR_BUF], gQrTmp[QR_BUF];
 }  // namespace
 
-bool Oled::qr(int x, int y, const char* text, int maxVersion, bool inverted, int* sizeOut) {
-    gQrJob = {this, x, y, 1, inverted, false, 0};
-    esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
-    cfg.display_func = qrDraw;
-    cfg.max_qrcode_version = maxVersion;
-    cfg.qrcode_ecc_level = ESP_QRCODE_ECC_LOW;
-    const bool ok = esp_qrcode_generate(&cfg, text) == ESP_OK && gQrJob.ok;
-    if (sizeOut) *sizeOut = gQrJob.size;
-    return ok;
+// Compact: "https://app.usezend.app/a/zl_x" -> "HTTP://APP.USEZEND.APP/" as an
+// alphanumeric segment (scheme and host don't care about case) + the path as
+// bytes. That fits version 2 (25 modules) instead of 3 (29), leaving a 3-module
+// border. http is fine: every .app name is HTTPS-only in browsers (HSTS preload).
+bool Oled::qrEncode(const char* text, bool compact) {
+    uint8_t segBuf[2][64];
+    qrcodegen_Segment segs[2];
+    size_t n = 0;
+    const char* host = "https://app.usezend.app/";
+    if (compact && !strncmp(text, host, strlen(host)) && strlen(text) - strlen(host) < sizeof(segBuf[1])) {
+        segs[n++] = qrcodegen_makeAlphanumeric("HTTP://APP.USEZEND.APP/", segBuf[0]);
+        const char* path = text + strlen(host);
+        segs[n++] = qrcodegen_makeBytes((const uint8_t*)path, strlen(path), segBuf[1]);
+    } else {
+        if (strlen(text) > sizeof(segBuf[0])) return false;
+        segs[n++] = qrcodegen_makeBytes((const uint8_t*)text, strlen(text), segBuf[0]);
+    }
+    return qrcodegen_encodeSegmentsAdvanced(segs, n, qrcodegen_Ecc_LOW, 1, QR_MAX_VER, qrcodegen_Mask_AUTO, false,
+                                            gQrTmp, gQr);
+}
+
+// Full screen, nothing else on it. Style bit 0: inverted (lit modules on the
+// dark screen, so the whole dark panel is the quiet zone). Bit 1: compact.
+bool Oled::qr(const char* text, uint8_t style, int* sizeOut) {
+    if (!qrEncode(text, style & 2)) return false;
+    const int n = qrcodegen_getSize(gQr);
+    if (sizeOut) *sizeOut = n;
+    const int sc = H / (n + 2) >= 2 ? H / (n + 2) : 1;   // pixels per module
+    if (n * sc > H) return false;
+    const bool inv = style & 1;
+    const int x0 = (W - n * sc) / 2, y0 = (H - n * sc) / 2;
+    clear();
+    if (!inv) fillRect(0, 0, W, H, true);   // the whole screen lit: widest quiet zone the panel allows
+    for (int y = 0; y < n; y++)
+        for (int x = 0; x < n; x++)
+            if (qrcodegen_getModule(gQr, x, y) == inv) fillRect(x0 + x * sc, y0 + y * sc, sc, sc, inv);
+    return true;
+}
+
+void Oled::qrDump() {
+    const int n = qrcodegen_getSize(gQr);
+    Serial.printf("QRDUMP %d\n", n);
+    for (int y = 0; y < n; y++) {
+        char row[64];
+        for (int x = 0; x < n && x < 63; x++) row[x] = qrcodegen_getModule(gQr, x, y) ? '1' : '0';
+        row[n < 63 ? n : 63] = 0;
+        Serial.println(row);
+    }
+    Serial.println("QRDUMP end");
+}
+
+void Oled::setContrast(uint8_t c) {
+    contrast_ = c;
+    const uint8_t cmd[] = {0x81, c};
+    if (present_) cmds(cmd, sizeof(cmd));
 }
 
 void Oled::pixel(int x, int y) {
@@ -132,6 +181,7 @@ int Oled::textWidth(const char* s, uint8_t scale) {
 }
 
 void Oled::text(int x, int y, const char* s, uint8_t scale) {
+    y += TEXT_Y;
     if (scale == 0) scale = 1;
     for (; *s; s++, x += 6 * scale) {
         char c = *s;

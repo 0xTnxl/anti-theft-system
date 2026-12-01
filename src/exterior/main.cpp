@@ -62,9 +62,10 @@ char gPayUrl[proto::PAY_URL_MAX + 2] = "";
 uint32_t gPayUntil = 0;        // QR valid until (millis)
 uint32_t gPayStartMs = 0;
 bool gPaidSawMove = false;     // the bolt left LOCKED after the payment
-uint32_t gLastPayDraw = 0;
 bool payMode() { return gStatus.flags & proto::STATUS_PAY_MODE; }
-bool gPayTest = false;   // test build "qr": keep the QR up without the interior
+bool gPayTest = false;
+uint8_t gQrStyle = PAY_QR_STYLE;
+uint8_t gQrContrast = PAY_QR_CONTRAST;   // test build "qr": keep the QR up without the interior
 uint32_t gLastKeyMs = 0;
 
 // RFID
@@ -90,7 +91,7 @@ uint8_t gKeyHead = 0, gKeyTail = 0;
 
 // Console + "identify" (slow blink on the red LED and the DevKit's onboard LED).
 constexpr uint8_t PIN_ONBOARD_LED = 2;   // DevKit V1 blue LED, not used on Rev B
-char gTestLine[48];
+char gTestLine[96];   // "qr <fee> <url> <secs>" is ~50 characters
 uint8_t gTestLen = 0;
 uint32_t gIdentifyUntil = 0;
 
@@ -163,6 +164,7 @@ const char* uiName(Ui ui) {
 
 void setUi(Ui ui, uint32_t now) {
     if (ui != gUi) Serial.printf("[ui] %s -> %s\n", uiName(gUi), uiName(ui));
+    if ((ui == Ui::PayQr) != (gUi == Ui::PayQr)) gOled.setContrast(ui == Ui::PayQr ? gQrContrast : 0x8F);
     gUi = ui;
     gUiDirty = true;
     gLastActivityMs = now;
@@ -276,20 +278,9 @@ void render(uint32_t now) {
             gOled.textCentered(12, "GETTING CODE", 1);
             gOled.textCentered(25, "* = BACK");
             break;
-        case Ui::PayQr: {
-            if (!gOled.qr(0, 0, gPayUrl, PAY_QR_MAX_VERSION, PAY_QR_INVERTED)) {
-                gOled.textCentered(10, "CODE ERROR", 2);
-                break;
-            }
-            constexpr int X = 34, WD = Oled::W - X;
-            gOled.text(X + (WD - Oled::textWidth("SCAN TO PAY")) / 2, 0, "SCAN TO PAY");
-            feeText(line, sizeof(line));
-            fitLine(X, WD, 10, line);
-            const uint32_t left = (int32_t)(gPayUntil - now) > 0 ? (gPayUntil - now + 999) / 1000 : 0;
-            snprintf(line, sizeof(line), "%lu:%02lu  *=BACK", (unsigned long)(left / 60), (unsigned long)(left % 60));
-            gOled.text(X + (WD - Oled::textWidth(line)) / 2, 25, line);
+        case Ui::PayQr:
+            if (!gOled.qr(gPayUrl, gQrStyle)) gOled.textCentered(10, "CODE ERROR", 2);
             break;
-        }
         case Ui::PayDoor:
             renderPayDoor();
             break;
@@ -425,7 +416,7 @@ void updateLeds(uint32_t now) {
         case Ui::CardWait: break;
         case Ui::PayIdle: break;
         case Ui::PayWait: y = true; break;
-        case Ui::PayQr: y = blinkSlow; break;
+        case Ui::PayQr: y = (int32_t)(gPayUntil - now) < 20000 ? blinkFast : blinkSlow; break;   // fast: under 20 s left
         case Ui::PayDoor: g = true; break;
     }
     if (gStatus.alarm != proto::ALARM_NONE && gUi != Ui::Result) r = blinkFast;
@@ -866,18 +857,46 @@ void testCommand(char* line, uint32_t now) {
     if (!strncmp(line, "qr ", 3)) {
         char* fee = strtok(line + 3, " ");
         char* url = strtok(nullptr, " ");
+        char* secs = strtok(nullptr, " ");   // optional: how long the code stays up (default 120 s)
         if (!fee || !url || strlen(url) > proto::PAY_URL_MAX) {
-            Serial.println("[test] usage: qr <fee NGN> <url up to 55 chars>");
+            Serial.println("[test] usage: qr <fee NGN> <url up to 55 chars> [seconds]");
             return;
         }
         gPayAmount = (uint32_t)atoi(fee);
         strlcpy(gPayUrl, url, sizeof(gPayUrl));
-        gPayUntil = now + 120000;
+        gPayUntil = now + (uint32_t)(secs ? constrain(atol(secs), 10L, 86400L) : 120L) * 1000;
         gPayTest = true;
         setUi(Ui::PayQr, now);
         int size = 0;
-        const bool ok = gOled.qr(0, 0, gPayUrl, PAY_QR_MAX_VERSION, PAY_QR_INVERTED, &size);
-        Serial.printf("[test] qr %s: %d modules, %u chars\n", ok ? "shown" : "DOES NOT FIT", size, (unsigned)strlen(url));
+        const bool ok = gOled.qr(gPayUrl, gQrStyle, &size);
+        const char* id = strrchr(gPayUrl, '/');
+        Serial.printf("[test] qr %s %s %lus %dmod st%u\n", ok ? "shown" : "NOFIT", id ? id + 1 : gPayUrl,
+                      (unsigned long)((gPayUntil - now) / 1000), size, gQrStyle);
+        return;
+    }
+    if (!strncmp(line, "qrstyle ", 8) || !strncmp(line, "contrast ", 9)) {
+        const bool st = line[0] == 'q';
+        const int v = strtol(line + (st ? 8 : 9), nullptr, 0);
+        if (st) gQrStyle = (uint8_t)(v & 3);
+        else gQrContrast = (uint8_t)constrain(v, 0, 255);
+        if (gUi == Ui::PayQr) {
+            gOled.setContrast(gQrContrast);
+            gUiDirty = true;
+        }
+        Serial.printf("[test] qr style %u (%s%s), contrast 0x%02X\n", gQrStyle, gQrStyle & 1 ? "inverted" : "normal",
+                      gQrStyle & 2 ? ", compact" : "", gQrContrast);
+        return;
+    }
+    if (!strcmp(line, "paid")) {   // as if the interior had confirmed a payment
+        proto::PayInfo pi = {};
+        pi.state = proto::PAY_PAID;
+        pi.amountNgn = gPayAmount;
+        onPayInfo(pi, now);
+        Serial.println("[test] paid screen");
+        return;
+    }
+    if (!strcmp(line, "qrdump")) {
+        gOled.qrDump();
         return;
     }
     if (!strncmp(line, "key ", 4) && line[4]) {   // pay mode: simulated keypad key
@@ -1028,9 +1047,6 @@ void loop() {
                 gPayTest = false;
                 sendPay(proto::PAY_ACT_CANCEL, now);
                 showResult("CODE EXPIRED", "PRESS #", Tone::Info, PAY_MSG_MS, now);
-            } else if (gUi == Ui::PayQr && now - gLastPayDraw >= 1000) {
-                gLastPayDraw = now;
-                gUiDirty = true;   // countdown
             } else if (gUi == Ui::PayDoor) {
                 const bool done = gPaidSawMove && gStatus.lock == proto::LOCK_LOCKED;
                 if (done && !gPayUntil) gPayUntil = now | 1;   // show "LOCKED" briefly

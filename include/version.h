@@ -2,4 +2,4 @@
 // updates with a lower version than the one it runs (no downgrade attacks).
 // tools/sign_firmware.py reads it from here.
 #pragma once
-#define ATDS_FW_VERSION 1
+#define ATDS_FW_VERSION 2

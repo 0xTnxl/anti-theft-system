@@ -1,5 +1,5 @@
 {
-  "_comment": "Factory MAC of each physical board (printed by esptool chip_id). Swap the values to swap roles. Previous exterior board: 58:2a:bd:60:5b:9c (replaced 2026-11).",
+  "_comment": "Factory MAC of each physical board (printed by esptool chip_id). Swap the values to swap roles. 70:4b:ca:04:97:20 was the interior until 2026-11-29 (USB chip failed, error -71); the spare 58:2a:bd:60:5b:9c (the first exterior) replaced it.",
   "exterior": "20:9b:a9:99:00:34",
-  "interior": "70:4b:ca:04:97:20"
+  "interior": "58:2a:bd:60:5b:9c"
 }

@@ -39,6 +39,13 @@ void begin() {
     gPrefs.getString("pass", gPass, sizeof(gPass));
     gChannel = gPrefs.getUChar("ch", 0);
     WiFi.setAutoReconnect(false);   // reconnects are paced here instead
+    WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+        static uint8_t last = 0;
+        const uint8_t r = info.wifi_sta_disconnected.reason;
+        if (r != last) Serial.printf("[home] router refused or dropped the connection (reason %u%s)\n", r,
+                                     r == 15 || r == 204 || r == 202 ? ": wrong password?" : r == 201 ? ": network not found" : "");
+        last = r;
+    }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     sntp_set_time_sync_notification_cb(nullptr);
     configTime(0, 0, "pool.ntp.org", "time.google.com");
     if (gSsid[0]) attempt(millis());
