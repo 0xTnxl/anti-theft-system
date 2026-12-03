@@ -14,5 +14,6 @@ Trip update(uint32_t nowMs, bool armed);
 bool vibrationActive();
 bool motionActive();
 uint32_t vibrationEdges();   // diagnostics
+uint32_t lastKnockMs();      // millis() of the newest knock, 0 if none
 
 }  // namespace intrusion

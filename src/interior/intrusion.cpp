@@ -40,6 +40,7 @@ void begin() {
 bool vibrationActive() { return digitalRead(PIN_VIBRATION) == VIBRATION_ACTIVE_LEVEL; }
 bool motionActive() { return digitalRead(PIN_PIR) == PIR_ACTIVE_LEVEL; }
 uint32_t vibrationEdges() { return gTotal; }
+uint32_t lastKnockMs() { return gTotal ? gLastEdgeMs : 0; }
 
 Trip update(uint32_t nowMs, bool armed) {
     const bool pir = motionActive();

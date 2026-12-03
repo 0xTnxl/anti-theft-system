@@ -585,7 +585,8 @@ void onMessage(const slink::RxResult& r, uint32_t now) {
                 Serial.printf("[status] lock=%u alarm=%u flags=0x%02X\n", s.lock, s.alarm, s.flags);
                 // Tamper notification: interior raised an alarm (forced door, vibration,
                 // motion, link or RF tamper, bolt tamper). Cleared alarm stops it.
-                if (s.alarm != proto::ALARM_NONE && gStatus.alarm == proto::ALARM_NONE) {
+                if (s.alarm != proto::ALARM_NONE && gStatus.alarm == proto::ALARM_NONE &&
+                    s.alarm != proto::ALARM_INTRUSION) {   // vibration: follows STATUS_SHAKING instead
                     Serial.printf("[buzzer] tamper alarm %u\n", s.alarm);
                     gTamperUntil = millis() + TAMPER_BEEP_MS;
                     play(BEEP_TAMPER, true);
@@ -1090,6 +1091,30 @@ void loop() {
     }
 
     // While asleep in CardWait, only wake the display for a state change.
+    // Someone is shaking the door: buzzer on and the screen flashing, for as
+    // long as the interior reports it (it stops 5 s after the last knock).
+    static bool shook = false, inv = false;
+    static uint32_t lastFlash = 0;
+    const bool shaking = gStatus.flags & proto::STATUS_SHAKING;
+    if (shaking) {
+        if (!shook) {
+            Serial.println("[alarm] door being shaken: buzzer + flashing screen");
+            if (!gOled.isOn()) gOled.power(true);
+            gUiDirty = true;
+        }
+        if (!gPatLoop) play(BEEP_TAMPER, true);
+        gTamperUntil = now + 600;   // keeps the loop going while the flag is on
+        if (now - lastFlash >= 90) {
+            inv = !inv;
+            gOled.invert(inv);
+            lastFlash = now;
+        }
+    } else if (shook) {
+        Serial.println("[alarm] shaking stopped");
+        gOled.invert(false);
+        inv = false;
+    }
+    shook = shaking;
     if ((gUi != Ui::CardWait && gUi != Ui::PayIdle) || gOled.isOn() || gUiDirty) render(now);
     serviceBuzzer(now);
     updateLeds(now);

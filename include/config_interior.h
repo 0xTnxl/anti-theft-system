@@ -84,6 +84,12 @@ constexpr int VIBRATION_ACTIVE_LEVEL = HIGH;   // TBC (Q7): check with the kick 
 constexpr uint8_t VIBRATION_EVENTS = 3;        // knocks within the window that trip (Q11)
 constexpr uint32_t VIBRATION_WINDOW_MS = 2000;
 constexpr uint32_t VIBRATION_EDGE_MIN_GAP_MS = 30;   // one knock = one event
+// Deliberate tampering (VIBRATION_EVENTS knocks in VIBRATION_WINDOW_MS) raises the
+// alarm. The siren (interior buzzer, GPIO14) and the exterior's buzzer and
+// flashing screen then run while the shaking goes on, and stop this long after
+// the last knock. The alarm itself stays on (log, phone alert, dashboard) until
+// someone clears it. A single bump never trips it.
+constexpr uint32_t VIBRATION_QUIET_MS = 5000;
 
 // ---- Motion: HC-SR501 OUT on GPIO34 (input only, no internal pulls) -------
 constexpr uint8_t PIN_PIR = 34;

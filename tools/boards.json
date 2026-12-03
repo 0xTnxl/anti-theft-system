@@ -1,5 +1,5 @@
 {
-  "_comment": "Factory MAC of each physical board (printed by esptool chip_id). Swap the values to swap roles. 70:4b:ca:04:97:20 was the interior until 2026-11-29 (USB chip failed, error -71); the spare 58:2a:bd:60:5b:9c (the first exterior) replaced it.",
+  "_comment": "Factory MAC of each physical board (printed by esptool chip_id). Swap the values to swap roles. History: 70:4b:ca:04:97:20 interior until 2026-11-29 (USB chip failed, error -71); 58:2a:bd:60:5b:9c (first exterior) briefly the interior, then lost; 28:05:a5:6f:d8:a0 (CH340) interior from 2026-12-01.",
   "exterior": "20:9b:a9:99:00:34",
-  "interior": "58:2a:bd:60:5b:9c"
+  "interior": "28:05:a5:6f:d8:a0"
 }

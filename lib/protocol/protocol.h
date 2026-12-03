@@ -71,6 +71,7 @@ enum StatusFlags : uint8_t {
     STATUS_DOOR_OPEN = 0x08,
     STATUS_PHONE_PIN = 0x10,   // a dashboard PIN is waiting: card + '#' with no digits uses it
     STATUS_PAY_MODE = 0x20,    // pay mode: entry by payment (Zend), no cards
+    STATUS_SHAKING = 0x40,     // vibration alarm and the door is still being shaken: siren + screen flashing
 };
 
 // Pay mode (docs/PAY_MODE.md).

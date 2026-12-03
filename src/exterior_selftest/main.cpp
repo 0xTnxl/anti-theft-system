@@ -506,8 +506,57 @@ void runAuto() {
     st::summary();
 }
 
+// The Rev B exterior has no PIR in its pin map, so this watches every pin the
+// exterior leaves free and reports which one the PIR OUT is on.
+// HC-SR501: VCC 5V (VIN), GND, OUT (3.3 V high on motion) to a free pin.
+void testPir() {
+    static const uint8_t CAND[] = {15, 34, 35, 36, 39, 12, 2};
+    for (uint8_t p : CAND) pinMode(p, p >= 34 ? INPUT : INPUT_PULLDOWN);
+    delay(20);
+    int idle[sizeof(CAND)];
+    for (size_t i = 0; i < sizeof(CAND); i++) idle[i] = digitalRead(CAND[i]);
+    Serial.print("\n>> PIR: idle levels");
+    for (size_t i = 0; i < sizeof(CAND); i++) Serial.printf("  GPIO%u=%s", CAND[i], idle[i] ? "HIGH" : "LOW");
+    Serial.println();
+    if (millis() < 60000) Serial.printf(">> PIR warm-up: keep still for %lu s more (or type anything to skip)\n",
+                                        (unsigned long)((60000 - millis()) / 1000 + 1));
+    while (millis() < 60000 && !st::abortRequested()) delay(50);
+    for (size_t i = 0; i < sizeof(CAND); i++) idle[i] = digitalRead(CAND[i]);
+    Serial.println(">> Keep still 3 s, then wave a hand in front of the PIR (20 s)");
+    uint32_t still[sizeof(CAND)] = {}, highMs[sizeof(CAND)] = {}, since[sizeof(CAND)] = {};
+    uint32_t t0 = millis();
+    while (millis() - t0 < 3000) {   // pins that move while nobody moves are noise
+        for (size_t i = 0; i < sizeof(CAND); i++)
+            if (digitalRead(CAND[i]) != idle[i]) still[i]++;
+        delay(5);
+    }
+    t0 = millis();
+    bool active[sizeof(CAND)] = {};
+    int found = -1;
+    while (millis() - t0 < 20000 && found < 0 && !st::abortRequested()) {
+        for (size_t i = 0; i < sizeof(CAND); i++) {
+            const bool a = digitalRead(CAND[i]) != idle[i];
+            if (a && !active[i]) {
+                since[i] = millis();
+                Serial.printf("  GPIO%u -> %s\n", CAND[i], idle[i] ? "LOW" : "HIGH");
+            }
+            if (a) highMs[i] = max<uint32_t>(highMs[i], millis() - since[i]);
+            active[i] = a;
+            if (highMs[i] >= 500 && still[i] < 10) found = (int)i;
+        }
+        delay(5);
+    }
+    if (found >= 0)
+        st::record("PIR motion", st::PASS, "PIR OUT is on GPIO%u: %lu+ ms pulse on motion, quiet when still",
+                   CAND[found], (unsigned long)highMs[found]);
+    else
+        st::record("PIR motion", st::FAIL,
+                   "no pulse on any free pin (GPIO15/34/35/36/39/12/2): check PIR VCC on 5V/VIN, GND, OUT wire, and the "
+                   "sensitivity / time pots (turn the time pot down to the shortest)");
+}
+
 void help() {
-    Serial.println("commands: keys | keypins | card | oled | rows | leds | buzzer | sweep | buzzdc | auto | all | summary | help");
+    Serial.println("commands: keys | keypins | card | pir | oled | rows | leds | buzzer | sweep | buzzdc | auto | all | summary | help");
 }
 
 }  // namespace
@@ -536,6 +585,7 @@ void loop() {
         if (!strcmp(line, "keys")) testKeys();
         else if (!strcmp(line, "keypins")) testKeyPins();
         else if (!strcmp(line, "card")) testCard();
+        else if (!strcmp(line, "pir")) testPir();
         else if (!strcmp(line, "leds")) testLeds();
         else if (!strcmp(line, "buzzer")) testBuzzer();
         else if (!strcmp(line, "sweep")) testSweep();

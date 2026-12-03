@@ -688,8 +688,23 @@ void updateAlarmInputs(uint32_t now) {
 
 uint32_t gIdentifyUntil = 0;
 
+// Vibration alarm and the knocks are still coming (VIBRATION_QUIET_MS).
+bool shakingNow(uint32_t now) {
+    const uint32_t k = intrusion::lastKnockMs();
+    return gAlarm == proto::ALARM_INTRUSION && k && now - k < VIBRATION_QUIET_MS;
+}
+
 void updateOutputs(uint32_t now) {
-    if (gAlarm != proto::ALARM_NONE && !elapsed(now, gAlarmSince, ALARM_SIREN_MS)) {
+    static bool wasShaking = false;
+    const bool shaking = shakingNow(now);
+    if (shaking != wasShaking) {
+        Serial.println(shaking ? "[alarm] door being shaken: siren on" : "[alarm] shaking stopped: siren off (alarm stays on until cleared)");
+        wasShaking = shaking;
+        gStatusDirty = true;
+    }
+    const bool siren = gAlarm == proto::ALARM_INTRUSION ? shaking
+                       : gAlarm != proto::ALARM_NONE && !elapsed(now, gAlarmSince, ALARM_SIREN_MS);
+    if (siren) {
         buzz(((now / 300) & 1) ? 1800 : 1000);
     } else if (gBeep.left) {
         if (elapsed(now, gBeep.stepMs, gBeep.on ? gBeep.onMs : gBeep.offMs) || !gBeep.stepMs) {
@@ -1019,6 +1034,7 @@ void sendStatus(uint32_t now) {
     if (!gDoorClosed.stable) s.flags |= proto::STATUS_DOOR_OPEN;
     if (phonePinActive(now)) s.flags |= proto::STATUS_PHONE_PIN;
     if (gPayMode) s.flags |= proto::STATUS_PAY_MODE;
+    if (shakingNow(now)) s.flags |= proto::STATUS_SHAKING;
     sendMsg(proto::STATUS, &s, sizeof(s), now);
     gLastStatusMs = now;
     gStatusDirty = false;

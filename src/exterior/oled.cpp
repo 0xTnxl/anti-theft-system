@@ -59,6 +59,12 @@ void Oled::sendInit(bool displayOffFirst) {
     cmds(init, sizeof(init));
 }
 
+void Oled::invert(bool on) {
+    if (!present_ || !on_) return;
+    const uint8_t c = on ? 0xA7 : 0xA6;
+    cmds(&c, 1);
+}
+
 void Oled::repair() {
     if (!present_ || !on_) return;
     sendInit(false);       // no display-off first, so the screen does not blink

@@ -54,7 +54,9 @@ class Door:
 
     def _pick_name(self):
         errors = []
-        for name in (HOST, self.ip):
+        # On the home WiFi the door has another address, but its fallback
+        # certificate is still for 192.168.4.1: accept that name too.
+        for name in dict.fromkeys((HOST, self.ip, "192.168.4.1")):
             try:
                 c = _Conn(self.ip, name, self.ctx, 10)
                 c.connect()

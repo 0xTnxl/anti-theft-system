@@ -28,6 +28,7 @@ public:
 
     bool commit();            // returns true if an I2C transfer happened
     void power(bool on);
+    void invert(bool on);     // whole panel inverted (one command, no redraw)
     bool isOn() const { return on_; }
     bool present() const { return present_; }
     uint32_t lastBusMs() const { return lastBusMs_; }
