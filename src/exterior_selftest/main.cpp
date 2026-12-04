@@ -74,15 +74,16 @@ void testLeds() {
     const struct {
         uint8_t pin;
         const char* name;
-    } leds[] = {{PIN_LED_GREEN, "green"}, {PIN_LED_YELLOW, "yellow"}, {PIN_LED_RED, "red"}};
-    for (const auto& l : leds) {
-        Serial.printf("  %s LED (GPIO%u) on\n", l.name, l.pin);
+    } leds[] = {{PIN_LED_GREEN, "1 green"}, {PIN_LED_BLUE, "2 blue"}, {PIN_LED_RED, "3 red"}, {2, "4 onboard blue"}};
+    pinMode(2, OUTPUT);
+    for (const auto& l : leds) {   // 3 s each, so a person can note the colour of each one
+        Serial.printf("  LED %s (GPIO%u) on for 3 s\n", l.name, l.pin);
         digitalWrite(l.pin, HIGH);
-        delay(700);
+        delay(3000);
         digitalWrite(l.pin, LOW);
-        delay(200);
+        delay(700);
     }
-    st::record("LEDs", st::CHECK, "green (GPIO4), yellow (GPIO17), red (GPIO16) should each have lit once, in that order");
+    st::record("LEDs", st::CHECK, "green (GPIO4), blue (GPIO17), red (GPIO16) should each have lit once, in that order");
 }
 
 // Buzzer on GPIO16 (shared with the red LED): the three production patterns.
@@ -564,7 +565,7 @@ void help() {
 void setup() {
     Serial.begin(115200);
     delay(50);
-    for (uint8_t p : {PIN_LED_GREEN, PIN_LED_YELLOW, PIN_LED_RED}) {
+    for (uint8_t p : {PIN_LED_GREEN, PIN_LED_BLUE, PIN_LED_RED}) {
         pinMode(p, OUTPUT);
         digitalWrite(p, LOW);
     }

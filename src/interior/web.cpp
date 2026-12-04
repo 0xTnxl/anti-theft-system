@@ -771,7 +771,10 @@ bool startHttps() {
         c.prvtkey_pem = (const uint8_t*)TLS_SERVER_KEY;
         c.prvtkey_len = sizeof(TLS_SERVER_KEY);
     }
-    c.httpd.max_open_sockets = 3;   // each TLS session needs ~40 KB of RAM
+    // Each TLS session needs ~40 KB of RAM. Two keeps ~40 KB free for the Zend
+    // connection (pay mode); with 3 a phone could starve it. Older sessions are
+    // closed first (lru_purge), so the app still loads, a little slower.
+    c.httpd.max_open_sockets = 2;
     c.httpd.max_uri_handlers = 16;
     c.httpd.max_resp_headers = 10;
     c.httpd.stack_size = 10240;

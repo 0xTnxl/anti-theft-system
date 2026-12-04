@@ -402,9 +402,12 @@ void serviceBuzzer(uint32_t now) {
 void updateLeds(uint32_t now) {
     const bool blinkFast = (now / 125) & 1;
     const bool blinkSlow = (now / 500) & 1;
-    bool g = false, y = false, r = false;
+    // Blue: tap a card (steady), in use (PIN, checking, paying), connecting (slow blink).
+    // Green: accepted / paid. Red: denied or failed.
+    bool g = false, y = false, r = false;   // y = the blue LED (GPIO17)
     switch (gUi) {
-        case Ui::Linking: y = true; break;
+        case Ui::Linking: y = blinkSlow; break;
+        case Ui::CardWait: y = true; break;
         case Ui::PinEntry:
         case Ui::Verifying: y = true; break;
         case Ui::Result:
@@ -412,9 +415,8 @@ void updateLeds(uint32_t now) {
             r = gResultTone == Tone::Fail;
             y = gResultTone == Tone::Info;
             break;
-        case Ui::Lockout: y = blinkSlow; break;
-        case Ui::CardWait: break;
-        case Ui::PayIdle: break;
+        case Ui::Lockout: r = blinkSlow; break;
+        case Ui::PayIdle: y = true; break;
         case Ui::PayWait: y = true; break;
         case Ui::PayQr: y = (int32_t)(gPayUntil - now) < 20000 ? blinkFast : blinkSlow; break;   // fast: under 20 s left
         case Ui::PayDoor: g = true; break;
@@ -427,7 +429,7 @@ void updateLeds(uint32_t now) {
     }
     digitalWrite(PIN_ONBOARD_LED, ident && blinkSlow);
     digitalWrite(PIN_LED_GREEN, g);
-    digitalWrite(PIN_LED_YELLOW, y);
+    digitalWrite(PIN_LED_BLUE, y);
     // GPIO16 is shared with the buzzer: leave it alone while a tone plays. An
     // active buzzer would sound on any steady HIGH, so then red stays off.
     if (!buzzerBusy()) digitalWrite(PIN_LED_RED, BUZZER_ACTIVE ? LOW : r);
@@ -1002,14 +1004,14 @@ void setup() {
 #endif
 
     pinMode(PIN_LED_GREEN, OUTPUT);
-    pinMode(PIN_LED_YELLOW, OUTPUT);
+    pinMode(PIN_LED_BLUE, OUTPUT);
     pinMode(PIN_LED_RED, OUTPUT);   // also the buzzer pin
     if (!BUZZER_ACTIVE) ledcSetup(BUZZER_LEDC_CH, 2000, 10);
     // Strongest pad drive (~40 mA class) for the buzzer, which shares the pin with the LED.
     gpio_set_drive_capability((gpio_num_t)PIN_BUZZER, GPIO_DRIVE_CAP_3);
     pinMode(PIN_ONBOARD_LED, OUTPUT);
     digitalWrite(PIN_ONBOARD_LED, LOW);
-    digitalWrite(PIN_LED_YELLOW, HIGH);
+    digitalWrite(PIN_LED_BLUE, HIGH);
 
     gKeypad.end();   // all keypad pins high-impedance until the PIN phase
     gRfid.begin(PIN_RC522_CS, RC522_SPI_HZ);

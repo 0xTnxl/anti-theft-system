@@ -66,8 +66,8 @@ constexpr uint8_t PIN_ENC_B = 35;   // C2
 // Stop and report FAULT when the encoder shows no movement while driving.
 // Set to false if the encoder is not connected yet (timeout still applies).
 constexpr bool ENCODER_STALL_DETECT = true;
-constexpr uint32_t ENCODER_STARTUP_MS = 250;   // motor spin-up before stall checks
-constexpr uint32_t ENCODER_STALL_MS = 250;     // no count for this long = stalled
+constexpr uint32_t ENCODER_STARTUP_MS = 1500;  // motor spin-up before stall checks (weak batteries: up to ~1 s)
+constexpr uint32_t ENCODER_STALL_MS = 600;     // no count for this long = stalled
 
 // ---- Limit and reed switches (INPUT_PULLUP, close to GND) -----------------
 constexpr uint8_t PIN_SW_LOCKED = 26;     // TBC (Q5): SW1 = bolt locked

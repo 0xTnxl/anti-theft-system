@@ -69,7 +69,8 @@ constexpr uint32_t OLED_REPAIR_MS = 5000;
 
 // ---- LEDs (active high) ---------------------------------------------------
 constexpr uint8_t PIN_LED_GREEN = 4;
-constexpr uint8_t PIN_LED_YELLOW = 17;
+// Green D4 = accepted, blue TX2 = waiting for a card / in use, red RX2 = denied.
+constexpr uint8_t PIN_LED_BLUE = 17;     // TX2 (was the yellow LED)
 constexpr uint8_t PIN_LED_RED = 16;
 
 // ---- Buzzer (bench addition, on the same GPIO16 as the red LED) -----------
