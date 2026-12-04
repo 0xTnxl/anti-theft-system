@@ -627,7 +627,9 @@ void onMessage(const slink::RxResult& r, uint32_t now) {
 
 void serviceLink(uint32_t now) {
     espnow::Packet p;
+    bool heard = false;   // any frame from the interior's MAC: this is its channel
     while (espnow::receive(p)) {
+        heard = true;
         slink::RxResult r;
         gLink.onFrame(p.data, p.len, now, r);
         if (r.replyLen) espnow::send(r.reply, r.replyLen);
@@ -656,6 +658,14 @@ void serviceLink(uint32_t now) {
         gAwaitConfirm = false;
     }
 
+    // Heard the interior while hunting (even a frame that failed, e.g. an answer
+    // to an older handshake): stop hunting and keep retrying on this channel.
+    if (heard && !gLink.established(now) && espnow::channel() != gHomeCh) {
+        Serial.printf("[link] interior heard on channel %u, staying here\n", espnow::channel());
+        gHomeCh = espnow::channel();
+        gPrefs.putUChar("ch", gHomeCh);
+        gTries = 0;
+    }
     const uint32_t retry = gLink.established(now) ? HANDSHAKE_RETRY_MS : handshakeRetryMs();
     if (gLink.rekeyDue(now) && (!gHsSent || now - gLastHsMs >= retry)) {
         if (!gLink.established(now)) huntStep();
