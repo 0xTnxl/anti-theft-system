@@ -388,8 +388,55 @@ void runAuto() {
     st::summary();
 }
 
+// No wiring diagram at hand? Watches every input-capable pin the interior does
+// not otherwise use, and says which one moved when you knock the SW-420 / wave
+// at the PIR. GPIO32 and GPIO34 are the expected pins.
+void testFindSensors() {
+    static const uint8_t CAND[] = {32, 34, 36, 39, 13, 15, 5, 16, 17, 12};
+    constexpr size_t N = sizeof(CAND);
+    detachInterrupt(digitalPinToInterrupt(PIN_VIBRATION));
+    detachInterrupt(digitalPinToInterrupt(PIN_PIR));
+    for (uint8_t p : CAND) pinMode(p, (p >= 34 || p == 32) ? INPUT : INPUT_PULLDOWN);
+    delay(30);
+    Serial.println("\n>> Keep both sensors STILL for 3 s ...");
+    int idle[N];
+    uint32_t noise[N] = {};
+    for (size_t i = 0; i < N; i++) idle[i] = digitalRead(CAND[i]);
+    for (uint32_t t0 = millis(); millis() - t0 < 3000; delay(3))
+        for (size_t i = 0; i < N; i++)
+            if (digitalRead(CAND[i]) != idle[i]) noise[i]++;
+    Serial.println(">> NOW: knock the SW-420 hard, then wave in front of the PIR (25 s)");
+    uint32_t moves[N] = {}, firstMs[N] = {};
+    int cur[N];
+    for (size_t i = 0; i < N; i++) cur[i] = idle[i];
+    const uint32_t t0 = millis();
+    while (millis() - t0 < 25000 && !st::abortRequested()) {
+        for (size_t i = 0; i < N; i++) {
+            const int v = digitalRead(CAND[i]);
+            if (v != cur[i]) {
+                cur[i] = v;
+                moves[i]++;
+                if (!firstMs[i]) firstMs[i] = millis() - t0;
+            }
+        }
+        delay(1);
+    }
+    bool any = false;
+    for (size_t i = 0; i < N; i++) {
+        if (!moves[i] || noise[i] > 5) continue;
+        any = true;
+        Serial.printf("  GPIO%u: %lu changes (first at %.1f s), idles %s%s\n", CAND[i], (unsigned long)moves[i],
+                      firstMs[i] / 1000.0, idle[i] ? "HIGH" : "LOW",
+                      CAND[i] == 32 ? "  <- SW-420 pin" : CAND[i] == 34 ? "  <- PIR pin" : "");
+    }
+    for (size_t i = 0; i < N; i++)
+        if (noise[i] > 5) Serial.printf("  GPIO%u: noisy even when still (%lu), ignored (floating)\n", CAND[i], (unsigned long)noise[i]);
+    if (!any) st::record("find sensors", st::FAIL, "no pin moved: the sensor outputs are not reaching any free GPIO. Check VCC (SW-420 3V3, PIR 5V/VIN), GND and the signal wire, and the SW-420 sensitivity screw");
+    else st::record("find sensors", st::CHECK, "the pins listed above moved; GPIO32 = SW-420 and GPIO34 = PIR is what the firmware expects");
+}
+
 void help() {
-    Serial.println("commands: switches | encoder | vibration | motion | jog u|l <ms> | turns u|l <n> | motor yes | b | monitor | auto | all | summary | help");
+    Serial.println("commands: find | switches | encoder | vibration | motion | jog u|l <ms> | turns u|l <n> | motor yes | b | monitor | auto | all | summary | help");
 }
 
 }  // namespace
@@ -423,6 +470,7 @@ void loop() {
     if (st::readLine(line, sizeof(line))) {
         if (!strcmp(line, "switches")) testSwitches();
         else if (!strcmp(line, "encoder")) testEncoder();
+        else if (!strcmp(line, "find")) testFindSensors();
         else if (!strcmp(line, "vibration")) testVibration();
         else if (!strcmp(line, "motion")) testMotion();
         else if (!strcmp(line, "motor yes")) testMotor();

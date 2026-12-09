@@ -35,12 +35,19 @@ constexpr uint8_t LOCK_TURNS = 2;          // card + A: back to 0
 constexpr int32_t MOVE_STOP_LEAD_COUNTS = 450;  // first guess at the coast after braking; learned per move
 // Last part of each move at reduced power, so the motor stops close to the
 // target instead of coasting ~0.27 turns past it (measured on the bench).
-constexpr int32_t SLOW_ZONE_COUNTS = COUNTS_PER_TURN / 3;
-constexpr uint8_t SLOW_DUTY_PCT = 45;
+constexpr int32_t SLOW_ZONE_COUNTS = COUNTS_PER_TURN / 4;
+constexpr uint8_t SLOW_DUTY_PCT = 70;   // 45 stalled on a weak battery; 70 still lands cleanly
+// A turn that stops within this many counts (about 0.12 turn) of its mark counts as
+// done: no small corrective push, which a weak motor cannot even start.
+constexpr int32_t TURN_CLOSE_ENOUGH_COUNTS = 400;
 // Moves are made one turn at a time with a short stop in between, so each
 // turn is felt separately (unlock: 1, pause, 2, pause, 3).
 constexpr uint32_t TURN_PAUSE_MS = 300;
-constexpr uint32_t TURN_TIME_MS = 700;     // rough time per turn, sets the move timeout
+constexpr uint32_t TURN_TIME_MS = 700;     // normal time per turn (fresh supply); the simulated bolt uses it
+// Longest a single turn may take before it counts as a fault. A weak or half-flat
+// battery turned a 0.55 s turn into 2.5 s, which the old 2.9 s limit reported as a
+// fault. A real jam is caught much sooner by the encoder stall check below.
+constexpr uint32_t TURN_TIMEOUT_MS = 6000;
 constexpr uint8_t HOLD_DUTY_PCT = 25;      // push used to keep the latch at its position
 constexpr int32_t HOLD_BAND_COUNTS = 150;  // hold: push back only when the shaft drifts this far
 constexpr uint32_t HOLD_MAX_MS = 15000;    // door not opened in time: release anyway

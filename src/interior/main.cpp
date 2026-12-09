@@ -106,7 +106,13 @@ Debounced gDoorClosed = {PIN_REED, DOOR_CLOSED_LEVEL, REED_DEBOUNCE_MS};
 
 #ifdef ATDS_SIM_DOOR
 bool gSimDoorOpen = false;
+// The bench build (real motor, no PC at a demo) arms the vibration sensor and PIR
+// by default; the no-motor sim build keeps them off until "sensors on".
+#ifdef ATDS_BENCH
+bool gSensorsOn = true;
+#else
 bool gSensorsOn = false;
+#endif
 #else
 constexpr bool gSensorsOn = true;
 #endif
@@ -250,12 +256,12 @@ int32_t nextStep(int32_t from, int32_t final) {
     const int32_t T = COUNTS_PER_TURN;
     int32_t next;
     if (final > from) {
-        next = (from + HOLD_BAND_COUNTS) / T * T + T;   // floor + 1 turn
-        if (from < 0) next = (from + HOLD_BAND_COUNTS - T + 1) / T * T + T;
+        next = (from + TURN_CLOSE_ENOUGH_COUNTS) / T * T + T;   // floor + 1 turn
+        if (from < 0) next = (from + TURN_CLOSE_ENOUGH_COUNTS - T + 1) / T * T + T;
         return min(next, final);
     }
-    next = (from - HOLD_BAND_COUNTS) >= 0 ? (from - HOLD_BAND_COUNTS + T - 1) / T * T - T   // ceil - 1 turn
-                                          : (from - HOLD_BAND_COUNTS) / T * T - T;
+    next = (from - TURN_CLOSE_ENOUGH_COUNTS) >= 0 ? (from - TURN_CLOSE_ENOUGH_COUNTS + T - 1) / T * T - T   // ceil - 1 turn
+                                                  : (from - TURN_CLOSE_ENOUGH_COUNTS) / T * T - T;
     return max(next, final);
 }
 
@@ -264,11 +270,11 @@ void beginStep(uint32_t now) {
     gMove.target = nextStep(from, gMove.finalTarget);
     gMove.up = gMove.target > from;
     const uint32_t dist = (uint32_t)abs(gMove.target - from);
-    gMove.timeoutMs = (uint32_t)((uint64_t)dist * TURN_TIME_MS * 2 / COUNTS_PER_TURN) + 1500;
+    gMove.timeoutMs = (uint32_t)((uint64_t)dist * TURN_TIMEOUT_MS / COUNTS_PER_TURN) + 1500;
     gMove.slow = false;
     gMove.swStop = false;
     gMove.settleUntil = 0;
-    if (dist <= (uint32_t)HOLD_BAND_COUNTS) {
+    if (dist <= (uint32_t)TURN_CLOSE_ENOUGH_COUNTS) {
         gMove.target = gMove.finalTarget;
         gMove.settleUntil = now | 1;
         return;
@@ -302,7 +308,7 @@ int updateMove(uint32_t now) {
         {
             // Learn the coast: positive = stopped past the target.
             const int32_t over = gMove.up ? rel() - gMove.target : gMove.target - rel();
-            if (!gMove.swStop) gLead = constrain(gLead + over / 2, 0, COUNTS_PER_TURN / 2);
+            if (!gMove.swStop) gLead = constrain(gLead + over * 3 / 4, 0, COUNTS_PER_TURN / 2);
             Serial.printf("[lock] stopped at %.2f turns (target %.2f, next braking lead %ld counts)\n",
                           (double)rel() / COUNTS_PER_TURN, (double)gMove.target / COUNTS_PER_TURN, (long)gLead);
         }
